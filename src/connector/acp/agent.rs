@@ -165,7 +165,7 @@ impl Agent for AcpAgent {
             None => json!([]),
         };
         let session = connection
-            .call("session/new", self.session_params(servers))
+            .open_session(self.session_params(servers))
             .await?;
         let session_id = session_id(&session)?;
         let text = if toolbox.is_empty() {
@@ -199,7 +199,7 @@ impl Agent for AcpAgent {
     async fn models(&self) -> Result<Vec<Model>, RelayError> {
         let (connection, _) = self.connect().await?;
         let session = connection
-            .call("session/new", self.session_params(json!([])))
+            .open_session(self.session_params(json!([])))
             .await?;
         connection.abandon(&session_id(&session)?);
         Ok(options::values(&session, "model")

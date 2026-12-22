@@ -47,6 +47,8 @@ pub struct Connection {
     next_id: AtomicU64,
     outgoing: mpsc::UnboundedSender<Value>,
     routes: Arc<Mutex<Routes>>,
+    /// Held while a session opens.
+    opening: tokio::sync::Mutex<()>,
 }
 
 impl Connection {
@@ -66,6 +68,7 @@ impl Connection {
             next_id: AtomicU64::new(1),
             outgoing,
             routes,
+            opening: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -76,6 +79,30 @@ impl Connection {
     pub async fn call(&self, method: &str, params: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.request(method, params, Waiter::Caller(sender))?;
+        receiver.await.map_err(|_| RelayError::AgentExited)?
+    }
+
+    /// Open one session at a time. When several open at once, the agent can
+    /// give one session the tool server of another.
+    ///
+    /// This runs in its own task, so that a caller who leaves does not let the
+    /// next session in early. The session nobody waits for is then closed.
+    pub async fn open_session(self: &Arc<Self>, params: Value) -> Reply {
+        let connection = Arc::clone(self);
+        let (sender, receiver) = oneshot::channel();
+        tokio::spawn(async move {
+            let guard = connection.opening.lock().await;
+            if sender.is_closed() {
+                return;
+            }
+            let reply = connection.call("session/new", params).await;
+            drop(guard);
+            if let Err(Ok(session)) = sender.send(reply) {
+                if let Some(session_id) = session["sessionId"].as_str() {
+                    connection.abandon(session_id);
+                }
+            }
+        });
         receiver.await.map_err(|_| RelayError::AgentExited)?
     }
 

@@ -2,7 +2,9 @@
 //! word in the prompt.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use mistral_openai_rs::connector::acp::{Launcher, Streams};
 use mistral_openai_rs::domain::RelayError;
@@ -10,11 +12,17 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, Notify};
 
+/// How long a session takes to open.
+pub const OPENING: Duration = Duration::from_millis(40);
+
 #[derive(Default)]
 pub struct Log {
     pub prompts: Mutex<Vec<String>>,
     pub options: Mutex<Vec<(String, String)>>,
     pub launches: Mutex<usize>,
+    /// Sessions asked for while another was still opening.
+    pub overlaps: AtomicUsize,
+    pub closed: Mutex<Vec<String>>,
     /// Signalled when a prompt is cancelled before it finished.
     pub cancelled: Notify,
 }
@@ -65,6 +73,7 @@ async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
     let answers = Answers::default();
     let mut sessions: HashMap<String, Arc<Session>> = HashMap::new();
     let mut prompts = HashMap::new();
+    let opening = Arc::new(AtomicBool::new(false));
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let message: Value = serde_json::from_str(&line).unwrap();
@@ -97,7 +106,17 @@ async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
                         answers: Arc::clone(&answers),
                     }),
                 );
-                reply(json!({ "sessionId": id, "configOptions": config_options() }));
+                if opening.swap(true, Ordering::SeqCst) {
+                    log.overlaps.fetch_add(1, Ordering::SeqCst);
+                }
+                let (opening, output) = (Arc::clone(&opening), output.clone());
+                let result = json!({ "sessionId": id, "configOptions": config_options() });
+                let answer = json!({ "jsonrpc": "2.0", "id": message["id"], "result": result });
+                tokio::spawn(async move {
+                    tokio::time::sleep(OPENING).await;
+                    opening.store(false, Ordering::SeqCst);
+                    let _ = output.send(answer);
+                });
             }
             Some("session/set_config_option") => {
                 let field = |key: &str| params[key].as_str().unwrap().to_owned();
@@ -131,6 +150,10 @@ async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
                         log.cancelled.notify_one();
                     }
                 }
+            }
+            Some("session/close") => {
+                log.closed.lock().unwrap().push(session_id);
+                reply(json!({}));
             }
             Some(_) => reply(json!({})),
         }

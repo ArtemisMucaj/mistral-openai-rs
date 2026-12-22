@@ -2,11 +2,12 @@
 
 mod support;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use support::fake_agent::{FakeAgent, Log};
+use support::fake_agent::{FakeAgent, Log, OPENING};
 use support::{function, serve, user, with_results, Server};
 
 const LONG: Duration = Duration::from_secs(60);
@@ -140,6 +141,24 @@ async fn keeps_concurrent_tool_calls_apart() {
     };
     let (a, b) = tokio::join!(run("a"), run("b"));
     assert_eq!((a.as_str(), b.as_str()), ("a a a", "b b b"));
+}
+
+#[tokio::test]
+async fn opens_one_session_at_a_time() {
+    let (server, log) = start(LONG).await;
+    let ask = || server.chat(json!({ "messages": [user("hi")] }));
+    let (a, b, c) = tokio::join!(ask(), ask(), server.relay.models());
+    assert_eq!((a.0, b.0), (200, 200));
+    c.unwrap();
+
+    // Leaving while a session opens does not let the next one in early.
+    let left = tokio::time::timeout(OPENING / 4, server.relay.models()).await;
+    assert!(left.is_err());
+    let (status, _) = ask().await;
+    assert_eq!(status, 200);
+    assert_eq!(log.overlaps.load(Ordering::SeqCst), 0);
+    // The abandoned session was the fourth one.
+    assert!(log.closed.lock().unwrap().contains(&"s3".to_owned()));
 }
 
 #[tokio::test]

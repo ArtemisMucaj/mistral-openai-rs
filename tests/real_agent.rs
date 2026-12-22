@@ -130,7 +130,21 @@ async fn answers_lists_models_and_keeps_tools_apart() {
     let content = body["choices"][0]["message"]["content"].as_str().unwrap();
     assert!(content.contains("ping"));
 
-    // Different tools at the same time, then a third set afterwards.
+    // Sessions that open together, some with the same tool, then one more.
+    for _ in 0..5 {
+        let answers = ["one", "two", "three", "four", "five", "six"].map(|result| {
+            let server = &server;
+            async move {
+                (
+                    result,
+                    call_and_answer(server, "same", result, Duration::ZERO).await,
+                )
+            }
+        });
+        for (result, answer) in futures_util::future::join_all(answers).await {
+            assert!(answer.contains(result), "{result}: {answer}");
+        }
+    }
     let (a, b) = tokio::join!(
         call_and_answer(&server, "get-weather", "sunny", Duration::ZERO),
         call_and_answer(&server, "find_flight", "booked", Duration::ZERO),
