@@ -20,6 +20,8 @@ curl -L "https://github.com/ArtemisMucaj/mistral-openai-rs/releases/latest/downl
   | tar -xz -C ~/.local/bin
 ```
 
+On Alpine or an older distribution, replace `gnu` with `musl`.
+
 Then point any OpenAI client at `http://127.0.0.1:8787/v1`, with any API key:
 
 ```sh
