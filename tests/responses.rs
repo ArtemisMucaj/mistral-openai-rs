@@ -7,30 +7,21 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use support::fake_agent::{FakeAgent, Log};
-use support::{serve, Server};
+use support::{calls, serve, Server};
 
 async fn start() -> (Server, Arc<Log>) {
     let log = Arc::new(Log::default());
     let agent = FakeAgent {
         log: Arc::clone(&log),
         signed_in: true,
+        ignores: None,
     };
     (serve(agent, Duration::from_secs(60)).await, log)
 }
 
-async fn post(server: &Server, body: &Value) -> reqwest::Response {
-    let url = format!("{}/responses", server.url);
-    server.client.post(url).json(body).send().await.unwrap()
-}
-
-async fn ask(server: &Server, body: Value) -> (u16, Value) {
-    let response = post(server, &body).await;
-    (response.status().as_u16(), response.json().await.unwrap())
-}
-
 async fn stream(server: &Server, mut body: Value) -> Vec<Value> {
     body["stream"] = true.into();
-    let text = post(server, &body).await.text().await.unwrap();
+    let text = server.post_response(&body).await.text().await.unwrap();
     let events: Vec<Value> = text
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -55,12 +46,6 @@ fn weather(input: Value) -> Value {
     }]})
 }
 
-fn calls(response: &Value) -> Vec<Value> {
-    let output = response["output"].as_array().unwrap();
-    let is_call = |item: &&Value| item["type"] == "function_call";
-    output.iter().filter(is_call).cloned().collect()
-}
-
 fn result(call: &Value) -> Value {
     let arguments: Value = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
     json!({
@@ -80,7 +65,7 @@ const FORECAST: &str = "Paris:sunny Oslo:sunny Rome:sunny";
 async fn answers_and_continues_by_id() {
     let (server, log) = start().await;
     let first = json!({ "instructions": "Be brief.", "input": "first question" });
-    let (status, first) = ask(&server, first).await;
+    let (status, first) = server.respond(first).await;
     assert_eq!(status, 200);
     assert_eq!(first["status"], "completed");
     assert_eq!(first["output"][0]["summary"][0]["text"], "hmm");
@@ -88,7 +73,7 @@ async fn answers_and_continues_by_id() {
     assert_eq!(first["usage"]["total_tokens"], 15);
 
     let next = json!({ "input": "and then?", "previous_response_id": first["id"], "store": false });
-    let (status, second) = ask(&server, next).await;
+    let (status, second) = server.respond(next).await;
     assert_eq!(status, 200);
     let prompt = log.prompts.lock().unwrap()[1].clone();
     assert!(prompt.contains("first question") && prompt.contains("Hello there"));
@@ -96,7 +81,7 @@ async fn answers_and_continues_by_id() {
 
     // It asked not to be stored.
     let next = json!({ "input": "more", "previous_response_id": second["id"] });
-    let (status, body) = ask(&server, next).await;
+    let (status, body) = server.respond(next).await;
     assert_eq!(status, 400);
     assert_eq!(body["error"]["code"], "previous_response_not_found");
 }
@@ -139,17 +124,17 @@ async fn streams_reasoning_then_text() {
 async fn runs_tools_with_the_whole_history() {
     let (server, log) = start().await;
     let mut input = vec![json!({ "role": "user", "content": "weather?" })];
-    let (_, first) = ask(&server, weather(json!(input))).await;
+    let (_, first) = server.respond(weather(json!(input))).await;
     assert_eq!(calls(&first).len(), 2);
     assert_eq!(calls(&first)[0]["name"], "get-weather");
     // Each result right after its call, as some clients do.
     for call in calls(&first) {
         input.extend([call.clone(), result(&call)]);
     }
-    let (_, second) = ask(&server, weather(json!(input))).await;
+    let (_, second) = server.respond(weather(json!(input))).await;
     input.extend(calls(&second));
     input.extend(results(&second));
-    let (_, last) = ask(&server, weather(json!(input))).await;
+    let (_, last) = server.respond(weather(json!(input))).await;
     assert_eq!(last["output"][0]["content"][0]["text"], FORECAST);
     assert_eq!(log.prompts.lock().unwrap().len(), 1, "one turn throughout");
 }
@@ -178,9 +163,9 @@ async fn streams_tools_and_continues_by_id() {
 async fn reports_errors() {
     let (server, _) = start().await;
     let limited = json!({ "input": "limited", "stream": true });
-    assert_eq!(post(&server, &limited).await.status(), 429);
+    assert_eq!(server.post_response(&limited).await.status(), 429);
     let search = json!({ "input": "hi", "tools": [{ "type": "web_search" }] });
-    let (status, body) = ask(&server, search).await;
+    let (status, body) = server.respond(search).await;
     assert_eq!(status, 400);
     let message = body["error"]["message"].as_str().unwrap();
     assert!(message.contains("web_search"));

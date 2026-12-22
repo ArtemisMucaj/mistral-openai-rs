@@ -4,13 +4,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::{timeout, Instant};
 
 use crate::domain::RelayError;
 
+/// How long the agent may take for anything but a prompt. Starting it takes
+/// longest.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 const SIGNED_OUT: i64 = -32000;
 const INVALID_PARAMS: i64 = -32602;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -36,11 +41,30 @@ enum Waiter {
     Session(mpsc::UnboundedSender<Incoming>),
 }
 
-#[derive(Default)]
 struct Routes {
     closed: bool,
+    /// When the agent last sent anything.
+    heard: Instant,
     waiters: HashMap<u64, Waiter>,
     sessions: HashMap<String, mpsc::UnboundedSender<Incoming>>,
+}
+
+impl Routes {
+    fn new() -> Self {
+        Self {
+            closed: false,
+            heard: Instant::now(),
+            waiters: HashMap::new(),
+            sessions: HashMap::new(),
+        }
+    }
+
+    /// Dropping the senders wakes every caller and session with "exited".
+    fn close(&mut self) {
+        self.closed = true;
+        self.waiters.clear();
+        self.sessions.clear();
+    }
 }
 
 pub struct Connection {
@@ -57,7 +81,7 @@ impl Connection {
         writer: impl AsyncWrite + Send + Unpin + 'static,
     ) -> Self {
         let (outgoing, queue) = mpsc::unbounded_channel();
-        let routes = Arc::new(Mutex::new(Routes::default()));
+        let routes = Arc::new(Mutex::new(Routes::new()));
         tokio::spawn(write_lines(writer, queue));
         tokio::spawn(read_lines(
             reader,
@@ -79,7 +103,25 @@ impl Connection {
     pub async fn call(&self, method: &str, params: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.request(method, params, Waiter::Caller(sender))?;
-        receiver.await.map_err(|_| RelayError::AgentExited)?
+        match timeout(ANSWER_LIMIT, receiver).await {
+            Ok(reply) => reply.map_err(|_| RelayError::AgentExited)?,
+            Err(_) => {
+                self.give_up();
+                let limit = ANSWER_LIMIT.as_secs();
+                Err(RelayError::Agent(format!(
+                    "the agent did not answer in {limit} seconds"
+                )))
+            }
+        }
+    }
+
+    /// Close the connection if the agent sent nothing at all, so that it is
+    /// started again. Otherwise its other sessions may still work.
+    fn give_up(&self) {
+        let mut routes = lock(&self.routes);
+        if routes.heard.elapsed() >= ANSWER_LIMIT {
+            routes.close();
+        }
     }
 
     /// Open one session at a time. When several open at once, the agent can
@@ -199,7 +241,13 @@ async fn read_lines(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
-                Ok(message) => dispatch(message, &routes, &outgoing),
+                Ok(message) if !message.is_object() => {
+                    tracing::warn!("ignored a line that is not a message");
+                }
+                Ok(message) => {
+                    lock(&routes).heard = Instant::now();
+                    dispatch(message, &routes, &outgoing);
+                }
                 Err(error) => tracing::warn!(%error, "ignored a line that is not JSON"),
             },
             Ok(None) => break,
@@ -209,11 +257,7 @@ async fn read_lines(
             }
         }
     }
-    // Dropping the senders wakes every caller and session with "exited".
-    let mut routes = lock(&routes);
-    routes.closed = true;
-    routes.waiters.clear();
-    routes.sessions.clear();
+    lock(&routes).close();
 }
 
 fn dispatch(
@@ -274,7 +318,7 @@ fn error_from(error: &Value) -> RelayError {
         .unwrap_or("unknown error")
         .to_owned();
     match error["code"].as_i64() {
-        Some(SIGNED_OUT) => RelayError::SignedOut,
+        Some(SIGNED_OUT) => RelayError::SignedOut("run `mistral-openai-rs login vibe`".into()),
         Some(RATE_LIMITED | PLAN_UPGRADE_NEEDED) => RelayError::RateLimited(message),
         Some(CONTEXT_TOO_LONG) => RelayError::ContextTooLong(message),
         Some(INVALID_PARAMS | INVALID_IMAGE | IMAGES_NOT_SUPPORTED) => {

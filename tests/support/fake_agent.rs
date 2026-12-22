@@ -30,6 +30,8 @@ pub struct Log {
 pub struct FakeAgent {
     pub log: Arc<Log>,
     pub signed_in: bool,
+    /// A method that never gets an answer.
+    pub ignores: Option<&'static str>,
 }
 
 impl Launcher for FakeAgent {
@@ -37,7 +39,12 @@ impl Launcher for FakeAgent {
         *self.log.launches.lock().unwrap() += 1;
         let (ours, theirs) = tokio::io::duplex(1 << 20);
         let (reader, writer) = tokio::io::split(ours);
-        tokio::spawn(run(theirs, Arc::clone(&self.log), self.signed_in));
+        tokio::spawn(run(
+            theirs,
+            Arc::clone(&self.log),
+            self.signed_in,
+            self.ignores,
+        ));
         Ok(Streams {
             reader: Box::new(reader),
             writer: Box::new(writer),
@@ -59,7 +66,12 @@ struct Session {
     answers: Answers,
 }
 
-async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
+async fn run(
+    stream: tokio::io::DuplexStream,
+    log: Arc<Log>,
+    signed_in: bool,
+    ignores: Option<&str>,
+) {
     let (reader, mut writer) = tokio::io::split(stream);
     let (output, mut queue) = mpsc::unbounded_channel::<Value>();
     let writing = tokio::spawn(async move {
@@ -92,7 +104,11 @@ async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
                 let waiting = answers.lock().unwrap().remove(&id);
                 let _ = waiting.unwrap().send(message["result"].clone());
             }
-            Some("initialize") => reply(json!({ "agentInfo": { "version": "3.2.7" } })),
+            method if method == ignores => {}
+            Some("initialize") => {
+                let _ = output.send(json!("not a message"));
+                reply(json!({ "agentInfo": { "version": "3.2.7" } }));
+            }
             Some("session/new") if !signed_in => fail(-32000, "Sign in to continue."),
             Some("session/new") => {
                 let id = format!("s{}", sessions.len());
@@ -129,7 +145,10 @@ async fn run(stream: tokio::io::DuplexStream, log: Arc<Log>, signed_in: bool) {
                 }
             }
             Some("session/prompt") => {
-                let text = params["prompt"][0]["text"].as_str().unwrap().to_owned();
+                // Vibe acts on commands and file mentions in text blocks.
+                assert_eq!(params["prompt"][0]["text"], "Answer this request.");
+                let request = &params["prompt"][1]["resource"]["text"];
+                let text = request.as_str().unwrap().to_owned();
                 log.prompts.lock().unwrap().push(text.clone());
                 if text.contains("crash") {
                     break;

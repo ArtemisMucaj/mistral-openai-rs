@@ -192,9 +192,22 @@ impl Turn for AcpTurn {
             }
             match timeout(SETTLE, self.inbox.recv()).await {
                 Ok(incoming) => self.absorb(incoming.ok_or(RelayError::AgentExited)?)?,
-                Err(_) => return Ok(Event::ToolCalls(self.report_calls())),
+                Err(_) => {
+                    return Ok(Event::ToolCalls {
+                        calls: self.report_calls(),
+                        usage: None,
+                    })
+                }
             }
         }
+    }
+
+    fn awaits_results(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    fn is_alive(&self) -> bool {
+        !self.connection.is_closed()
     }
 
     fn submit(&mut self, mut results: ToolResults) {

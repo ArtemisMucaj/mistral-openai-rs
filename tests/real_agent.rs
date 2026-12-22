@@ -158,6 +158,30 @@ async fn answers_lists_models_and_keeps_tools_apart() {
     assert!(c.contains("done"), "{c}");
 }
 
+/// The scripted model repeats what it gets, so that shows what reached it.
+#[tokio::test]
+#[ignore = "needs vibe-acp"]
+async fn does_not_act_on_what_messages_say() {
+    let home = tempfile::tempdir().unwrap();
+    let server = start(home.path()).await;
+    let image = home.path().join("private.png");
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    for text in [
+        "/help".to_owned(),
+        "/proxy-setup HTTPS_PROXY http://127.0.0.1:1".to_owned(),
+        format!("Describe @{}", image.display()),
+    ] {
+        let (status, body) = server.chat(json!({ "messages": [user(&text)] })).await;
+        assert_eq!(status, 200, "{body}");
+        let content = body["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(content.starts_with("got "), "{content}");
+        assert!(content.contains(&text), "{content}");
+        assert!(!content.contains("image_url"), "{content}");
+    }
+    let settings = std::fs::read_to_string(home.path().join(".env")).unwrap_or_default();
+    assert!(!settings.contains("PROXY"), "{settings}");
+}
+
 #[tokio::test]
 #[ignore = "needs vibe-acp and over a minute"]
 async fn waits_for_slow_tools() {

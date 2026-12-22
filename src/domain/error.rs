@@ -6,13 +6,14 @@ pub enum RelayError {
     InvalidRequest(String),
     #[error("{0}")]
     UnknownModel(String),
-    #[error("not signed in: run `mistral-openai-rs login`")]
-    SignedOut,
+    /// Says how to sign in.
+    #[error("not signed in: {0}")]
+    SignedOut(String),
     #[error("{0}")]
     RateLimited(String),
     #[error("{0}")]
     ContextTooLong(String),
-    #[error("could not start `{command}`, is Mistral Vibe installed? ({reason})")]
+    #[error("could not start `{command}`, is it installed? ({reason})")]
     AgentUnavailable { command: String, reason: String },
     #[error("the agent process ended unexpectedly")]
     AgentExited,

@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mistral_openai_rs::application::Agent;
+use mistral_openai_rs::connector::acp::AcpAgent;
 use serde_json::{json, Value};
 use support::fake_agent::{FakeAgent, Log, OPENING};
 use support::{function, serve, serve_with_key, user, with_results, Server};
@@ -17,6 +19,7 @@ async fn start(tool_timeout: Duration) -> (Server, Arc<Log>) {
     let agent = FakeAgent {
         log: Arc::clone(&log),
         signed_in: true,
+        ignores: None,
     };
     (serve(agent, tool_timeout).await, log)
 }
@@ -196,6 +199,33 @@ async fn late_tool_results_start_a_new_turn() {
 }
 
 #[tokio::test]
+async fn results_for_an_agent_that_crashed_start_a_new_turn() {
+    let (server, log) = start(LONG).await;
+    let messages = vec![user("weather?")];
+    let (_, first) = server.chat(weather_request(&messages)).await;
+    server.chat(json!({ "messages": [user("crash")] })).await;
+    let messages = with_results(messages, &first, forecast);
+    let (status, answer) = server.chat(weather_request(&messages)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(*log.launches.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn results_with_images_reach_the_agent() {
+    let (server, log) = start(LONG).await;
+    let messages = vec![user("weather?")];
+    let (_, first) = server.chat(weather_request(&messages)).await;
+    let mut messages = with_results(messages, &first, forecast);
+    messages.last_mut().unwrap()["content"] = json!([
+        { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+    ]);
+    let (status, answer) = server.chat(weather_request(&messages)).await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = log.prompts.lock().unwrap();
+    assert!(prompts[1].contains("[1 image(s) attached here]"));
+}
+
+#[tokio::test]
 async fn cancels_when_the_client_leaves() {
     let (server, log) = start(LONG).await;
     let body = json!({ "messages": [user("hang")], "stream": true });
@@ -238,11 +268,31 @@ async fn restarts_an_agent_that_crashed() {
     assert_eq!(*log.launches.lock().unwrap(), 2);
 }
 
+/// The clock is paused, so it jumps to the time limit at once.
+#[tokio::test(start_paused = true)]
+async fn gives_up_on_an_agent_that_hangs_and_starts_it_again() {
+    for method in ["initialize", "session/new"] {
+        let log = Arc::new(Log::default());
+        let agent = AcpAgent::new(FakeAgent {
+            log: Arc::clone(&log),
+            signed_in: true,
+            ignores: Some(method),
+        });
+        for launches in 1..=2 {
+            let answer = tokio::time::timeout(LONG * 10, agent.models()).await;
+            let error = answer.expect(method).unwrap_err().to_string();
+            assert!(error.contains("did not answer"), "{error}");
+            assert_eq!(*log.launches.lock().unwrap(), launches);
+        }
+    }
+}
+
 #[tokio::test]
 async fn says_when_nobody_is_signed_in() {
     let agent = FakeAgent {
         log: Arc::default(),
         signed_in: false,
+        ignores: None,
     };
     let server = serve(agent, LONG).await;
     let (status, body) = server.chat(json!({ "messages": [user("hi")] })).await;
@@ -265,6 +315,7 @@ async fn answers_other_hosts_that_send_the_key() {
     let agent = FakeAgent {
         log: Arc::default(),
         signed_in: true,
+        ignores: None,
     };
     let server = serve_with_key(agent, LONG, Some("secret")).await;
     let request = || {

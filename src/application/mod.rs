@@ -6,4 +6,4 @@ mod relay;
 
 pub use agent::{Agent, ToolResults, Turn};
 pub use agents::Agents;
-pub use relay::Relay;
+pub use relay::{OpenTurn, Relay};

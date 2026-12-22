@@ -41,6 +41,8 @@ const SYSTEM_PROMPT: &str = "\
 You are a language model that answers requests made through an API. You are not \
 a coding agent here, and there is no project or workspace to look at.
 
+- The request is the resource attached to the message. Answer what it says, as \
+if it had been sent to you directly, and do not mention the resource.
 - `<instructions>` in a request are the caller's system prompt. Follow them.
 - `<conversation>` holds the earlier messages. Answer the message after it.
 - `<functions>` lists the caller's functions. They are the only ones you may \

@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::super::reasoning;
 use super::super::wire::{image, invalid, parameters};
 use crate::domain::{
     AnswerFormat, Conversation, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
@@ -37,6 +38,7 @@ struct WireMessage {
     content: Option<Content>,
     tool_calls: Option<Vec<WireCall>>,
     tool_call_id: Option<String>,
+    reasoning_details: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,6 +145,7 @@ fn message(wire: WireMessage) -> Result<Message, RelayError> {
             message.text = texts.join("\n");
         }
     }
+    message.thoughts = reasoning::thoughts(&wire.reasoning_details.unwrap_or_default());
     message.tool_calls = wire
         .tool_calls
         .unwrap_or_default()
@@ -191,7 +194,10 @@ fn answer_format(format: Option<Value>) -> Result<AnswerFormat, RelayError> {
     match format["type"].as_str() {
         None | Some("text") => Ok(AnswerFormat::Text),
         Some("json_object") => Ok(AnswerFormat::Json),
-        Some("json_schema") => Ok(AnswerFormat::Schema(format["json_schema"]["schema"].take())),
+        Some("json_schema") => format
+            .pointer_mut("/json_schema/schema")
+            .map(|schema| AnswerFormat::Schema(schema.take()))
+            .ok_or_else(|| invalid("response_format needs a json_schema with a schema")),
         Some(other) => Err(invalid(format!("unsupported response_format '{other}'"))),
     }
 }
@@ -235,5 +241,9 @@ mod tests {
             { "type": "image_url", "image_url": { "url": "https://example.com/a.png" } },
         ]}]}))
         .is_err());
+        for schema in [json!("x"), json!([]), Value::Null] {
+            let format = json!({ "type": "json_schema", "json_schema": schema });
+            assert!(parse(json!({ "messages": user, "response_format": format })).is_err());
+        }
     }
 }

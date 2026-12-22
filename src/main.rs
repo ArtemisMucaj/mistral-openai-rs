@@ -1,21 +1,22 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
-use mistral_openai_rs::application::{Agents, Relay};
-use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
+use clap::{Parser, Subcommand, ValueEnum};
+use mistral_openai_rs::application::{Agent, Agents, Relay};
+use mistral_openai_rs::connector::acp::{self, AcpAgent, ProcessLauncher, Profile};
+use mistral_openai_rs::connector::claude::{self, inventory, ClaudeAgent, Settings};
 use mistral_openai_rs::connector::http;
 use mistral_openai_rs::domain::RelayError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+const CLAUDE: &str = "claude";
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
 
-/// Serve the OpenAI API, answered by Mistral Vibe.
+/// Serve the OpenAI API, answered by Mistral Vibe and Claude Code.
 #[derive(Parser)]
 #[command(version)]
 struct Options {
@@ -42,15 +43,30 @@ struct Options {
     #[arg(long, global = true, default_value = "vibe-acp")]
     agent: String,
 
-    /// Where to keep the agent's settings and sign-in
+    /// Where to keep the agents' settings, and Vibe's sign-in
     #[arg(long, global = true)]
     home: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
 enum Action {
-    /// Sign in to Mistral
-    Login,
+    /// Sign in to one of the agents
+    Login {
+        #[arg(value_enum, default_value_t = Account::Vibe)]
+        account: Account,
+    },
+    /// List functions to the claude CLI, which starts this by itself
+    #[command(hide = true)]
+    ListTools { file: PathBuf },
+}
+
+/// Each agent has a sign-in of its own.
+#[derive(Clone, Copy, ValueEnum)]
+enum Account {
+    /// Mistral account, kept apart from your normal Vibe setup
+    Vibe,
+    /// Claude plan, shared with your normal Claude Code
+    Claude,
 }
 
 #[tokio::main]
@@ -69,9 +85,20 @@ async fn main() -> Result<()> {
             .context("no data directory: pass --home")?
             .join(env!("CARGO_PKG_NAME")),
     };
+    let claude_home = home.join("claude");
     let profile = Profile::new(home);
     match options.action {
-        Some(Action::Login) => login(&options.agent, &profile),
+        Some(Action::ListTools { file }) => {
+            let tools = serde_json::from_slice(&std::fs::read(file)?)?;
+            inventory::serve(&tools, std::io::stdin().lock(), std::io::stdout())?;
+            Ok(())
+        }
+        Some(Action::Login {
+            account: Account::Vibe,
+        }) => Ok(acp::login(&options.agent, &profile)?),
+        Some(Action::Login {
+            account: Account::Claude,
+        }) => Ok(claude::login(CLAUDE)?),
         None => {
             let api_key = options.api_key.filter(|key| !key.is_empty());
             if api_key.is_none() && !options.listen.is_loopback() {
@@ -82,26 +109,18 @@ async fn main() -> Result<()> {
                 command: options.agent,
                 profile,
             });
-            let relay = Relay::new(Arc::new(Agents::new(vec![Box::new(vibe)])), timeout);
+            let claude = ClaudeAgent::new(Settings {
+                command: CLAUDE.into(),
+                home: claude_home,
+                inventory: std::env::current_exe()?,
+            });
+            // Vibe comes last: it takes any model name, or none.
+            let agents: Vec<Box<dyn Agent>> = vec![Box::new(claude), Box::new(vibe)];
+            let relay = Relay::new(Arc::new(Agents::new(agents)), timeout);
             let address = SocketAddr::new(options.listen, options.port);
             serve(address, api_key, Arc::new(relay)).await
         }
     }
-}
-
-fn login(command: &str, profile: &Profile) -> Result<()> {
-    profile.install()?;
-    let status = Command::new(command)
-        .arg("--setup")
-        .env("VIBE_HOME", &profile.home)
-        .env_remove("MISTRAL_API_KEY")
-        .env_remove("API_KEY")
-        .status()
-        .with_context(|| format!("could not start `{command}`: is Mistral Vibe installed?"))?;
-    if !status.success() {
-        bail!("sign-in did not finish");
-    }
-    Ok(())
 }
 
 async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) -> Result<()> {
@@ -109,16 +128,6 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
         .await
         .with_context(|| format!("could not listen on {address}"))?;
 
-    // Fails early when the agent is missing.
-    match relay.models().await {
-        Ok(models) => {
-            let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-            tracing::info!(models = names.join(", "), "agent ready");
-        }
-        // Requests get the same message until someone signs in.
-        Err(error @ RelayError::SignedOut) => tracing::warn!("{error}"),
-        Err(error) => return Err(error.into()),
-    }
     tracing::info!("listening on http://{}/v1", listener.local_addr()?);
 
     let expiry = Arc::clone(&relay);
@@ -130,10 +139,26 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
         }
     });
 
+    let checked = Arc::clone(&relay);
+    let served = async { Ok(axum::serve(listener, http::router(relay, api_key)).await?) };
     // Ends open streams too, instead of waiting for them.
     tokio::select! {
-        served = axum::serve(listener, http::router(relay, api_key)) => served?,
-        stopped = stop_requested() => stopped?,
+        served = async { tokio::try_join!(served, check(&checked)) } => served.map(|_| ()),
+        stopped = stop_requested() => Ok(stopped?),
+    }
+}
+
+/// Fails when no agent is installed. Requests are answered meanwhile, as one
+/// slow agent must not hold up the other.
+async fn check(relay: &Relay) -> Result<()> {
+    match relay.models().await {
+        Ok(models) => {
+            let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+            tracing::info!(models = names.join(", "), "ready");
+        }
+        Err(error @ RelayError::AgentUnavailable { .. }) => return Err(error.into()),
+        // This can pass. Until then, requests get the same message.
+        Err(error) => tracing::warn!("{error}"),
     }
     Ok(())
 }

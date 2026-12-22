@@ -3,9 +3,10 @@
 use serde_json::{json, Value};
 
 use super::super::error::ApiError;
-use super::super::wire::now;
+use super::super::reasoning;
 use super::request::ResponsesRequest;
-use crate::domain::{Event, FinishReason, Message, Role, ToolCall, Usage};
+use crate::connector::clock::now;
+use crate::domain::{Event, FinishReason, Message, Role, Thought, ToolCall, Usage};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -26,6 +27,8 @@ pub struct Answer {
     output: Vec<Value>,
     open: Option<OpenItem>,
     message: Message,
+    /// Whether the client asked for the signed thinking.
+    sealed: bool,
     sequence: u64,
 }
 
@@ -57,6 +60,7 @@ impl Answer {
             output: Vec::new(),
             open: None,
             message: Message::new(Role::Assistant, ""),
+            sealed: request.wants_sealed_thinking(),
             sequence: 0,
         }
     }
@@ -89,7 +93,14 @@ impl Answer {
                 self.write(Kind::Message, &text, &mut events);
             }
             Event::Reasoning(text) => self.write(Kind::Reasoning, &text, &mut events),
-            Event::ToolCalls(calls) => {
+            Event::Thought(thought) => {
+                if self.sealed {
+                    self.seal(&thought, &mut events);
+                }
+                self.message.thoughts.push(thought);
+            }
+            Event::ToolCalls { calls, usage, .. } => {
+                self.body["usage"] = usage.map_or(Value::Null, usage_json);
                 self.close("completed", &mut events);
                 for call in calls {
                     self.call(&call, &mut events);
@@ -169,11 +180,34 @@ impl Answer {
     }
 
     fn close(&mut self, status: &str, events: &mut Vec<Value>) {
-        let Some(open) = self.open.take() else {
-            return;
-        };
+        if let Some(open) = self.open.take() {
+            let item = open.item(status, vec![open.part()]);
+            self.end(&open, item, events);
+        }
+    }
+
+    /// End the open reasoning with its signed form. Hidden thinking has no text,
+    /// so it gets an item of its own.
+    fn seal(&mut self, thought: &Thought, events: &mut Vec<Value>) {
+        let content = reasoning::seal(thought);
+        if let Some(open) = self.open.take_if(|open| open.kind == Kind::Reasoning) {
+            let mut item = open.item("completed", vec![open.part()]);
+            item["encrypted_content"] = content.into();
+            return self.end(&open, item, events);
+        }
+        self.close("completed", events);
+        let mut item = json!({ "id": new_id("rs"), "type": "reasoning", "summary": [] });
+        events.push(json!({
+            "type": "response.output_item.added",
+            "output_index": self.output.len(),
+            "item": item,
+        }));
+        item["encrypted_content"] = content.into();
+        self.add(item, events);
+    }
+
+    fn end(&mut self, open: &OpenItem, item: Value, events: &mut Vec<Value>) {
         let index = self.output.len();
-        let item = open.item(status, vec![open.part()]);
         events.push(open.event("text.done", index, "text", open.text.as_str().into()));
         events.push(open.event("part.done", index, "part", open.part()));
         self.add(item, events);

@@ -88,7 +88,7 @@ impl From<RelayError> for ApiError {
                 "invalid_request_error",
                 Some("model_not_found"),
             ),
-            RelayError::SignedOut => (StatusCode::UNAUTHORIZED, "authentication_error", None),
+            RelayError::SignedOut(_) => (StatusCode::UNAUTHORIZED, "authentication_error", None),
             RelayError::RateLimited(_) => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "rate_limit_error",

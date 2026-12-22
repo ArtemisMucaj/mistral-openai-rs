@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex;
 
 use super::options;
@@ -14,30 +14,16 @@ use super::toolbox::{Toolbox, ToolboxServer, SERVER_NAME};
 use super::transcript;
 use super::turn::AcpTurn;
 use crate::application::{Agent, Turn};
+use crate::connector::command::{isolated, unavailable, unwritable};
 use crate::domain::{Conversation, Model, RelayError};
 
 const PROTOCOL_VERSION: u64 = 1;
+/// Goes before the caller's words, which are attached as a resource.
+const LEAD: &str = "Answer this request.";
 /// The agent release the profile was checked against.
 const TESTED_VERSION: &str = "3.2";
-/// Variables the agent needs: locale, certificates, proxies, and the desktop
-/// session bus for the system keyring. API keys are left out on purpose, so
-/// the agent uses the account the user signed in with.
-const INHERITED_VARIABLES: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LANG",
-    "LC_ALL",
-    "TMPDIR",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-];
+/// For the system keyring, which holds the sign-in.
+const KEYRING_VARIABLES: &[&str] = &["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
 
 /// The two ends of a running agent.
 pub struct Streams {
@@ -61,22 +47,13 @@ pub struct ProcessLauncher {
 
 impl Launcher for ProcessLauncher {
     fn launch(&self) -> Result<Streams, RelayError> {
-        let failed = |error: std::io::Error| RelayError::AgentUnavailable {
-            command: self.command.clone(),
-            reason: error.to_string(),
-        };
-        self.profile.install().map_err(failed)?;
-        let variables = INHERITED_VARIABLES
-            .iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?)));
-        let mut process = Command::new(&self.command)
-            .env_clear()
-            .envs(variables)
+        self.profile.install().map_err(unwritable)?;
+        let failed = |error| unavailable(&self.command, &error);
+        let mut process = isolated(&self.command, KEYRING_VARIABLES)
             .env("VIBE_HOME", &self.profile.home)
             .current_dir(self.profile.workspace())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .map_err(failed)?;
         match (process.stdout.take(), process.stdin.take()) {
@@ -187,7 +164,13 @@ impl Agent for AcpAgent {
         )
         .await?;
 
-        let mut content = vec![json!({ "type": "text", "text": text })];
+        // In a text block, the agent would run commands such as `/proxy-setup`
+        // and read the images that the text names with `@`.
+        let resource = json!({ "uri": "request", "mimeType": "text/plain", "text": text });
+        let mut content = vec![
+            json!({ "type": "text", "text": LEAD }),
+            json!({ "type": "resource", "resource": resource }),
+        ];
         content.extend(prompt.images.into_iter().map(
             |image| json!({ "type": "image", "mimeType": image.mime_type, "data": image.data }),
         ));

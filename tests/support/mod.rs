@@ -2,11 +2,12 @@
 #![allow(dead_code)]
 
 pub mod fake_agent;
+pub mod fake_claude;
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use mistral_openai_rs::application::Relay;
+use mistral_openai_rs::application::{Agent, Relay};
 use mistral_openai_rs::connector::acp::{AcpAgent, Launcher};
 use mistral_openai_rs::connector::http;
 use serde_json::{json, Value};
@@ -27,7 +28,15 @@ pub async fn serve_with_key(
     tool_timeout: Duration,
     api_key: Option<&str>,
 ) -> Server {
-    let relay = Arc::new(Relay::new(Arc::new(AcpAgent::new(launcher)), tool_timeout));
+    serve_agent(Arc::new(AcpAgent::new(launcher)), tool_timeout, api_key).await
+}
+
+pub async fn serve_agent(
+    agent: Arc<dyn Agent>,
+    tool_timeout: Duration,
+    api_key: Option<&str>,
+) -> Server {
+    let relay = Arc::new(Relay::new(agent, tool_timeout));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let router = http::router(Arc::clone(&relay), api_key.map(str::to_owned));
@@ -51,6 +60,16 @@ impl Server {
 
     pub async fn chat(&self, body: Value) -> (u16, Value) {
         let response = self.post(&body).await;
+        (response.status().as_u16(), response.json().await.unwrap())
+    }
+
+    pub async fn post_response(&self, body: &Value) -> reqwest::Response {
+        let url = format!("{}/responses", self.url);
+        self.client.post(url).json(body).send().await.unwrap()
+    }
+
+    pub async fn respond(&self, body: Value) -> (u16, Value) {
+        let response = self.post_response(&body).await;
         (response.status().as_u16(), response.json().await.unwrap())
     }
 
@@ -83,6 +102,13 @@ pub fn function(name: &str) -> Value {
             "required": ["city"],
         },
     }})
+}
+
+/// The function calls in an answer of the Responses API.
+pub fn calls(response: &Value) -> Vec<Value> {
+    let output = response["output"].as_array().unwrap();
+    let is_call = |item: &&Value| item["type"] == "function_call";
+    output.iter().filter(is_call).cloned().collect()
 }
 
 /// The conversation after running every tool call in `answer`.

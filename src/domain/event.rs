@@ -1,4 +1,4 @@
-use super::ToolCall;
+use super::{Thought, ToolCall};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
@@ -19,8 +19,13 @@ pub enum FinishReason {
 pub enum Event {
     Text(String),
     Reasoning(String),
-    /// The turn is paused until every one of these calls has a result.
-    ToolCalls(Vec<ToolCall>),
+    /// The reasoning just streamed, in the form to send back later.
+    Thought(Thought),
+    ToolCalls {
+        calls: Vec<ToolCall>,
+        /// Known when the turn ended here.
+        usage: Option<Usage>,
+    },
     Finished {
         reason: FinishReason,
         usage: Option<Usage>,

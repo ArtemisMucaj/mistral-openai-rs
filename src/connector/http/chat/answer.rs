@@ -1,7 +1,6 @@
 //! Turns agent events into a chat completion, buffered or streamed.
 
 use std::convert::Infallible;
-use std::sync::Arc;
 
 use axum::response::sse::{Event as Frame, KeepAlive, Sse};
 use axum::Json;
@@ -9,9 +8,11 @@ use futures_util::Stream;
 use serde_json::{json, Map, Value};
 
 use super::super::error::ApiError;
-use super::super::wire::now;
-use crate::application::{Relay, Turn};
+use crate::application::OpenTurn;
+use crate::connector::clock::now;
 use crate::domain::{Event, FinishReason, ToolCall, Usage};
+
+use super::super::reasoning;
 
 /// The fields every chunk of one answer repeats.
 pub struct Header {
@@ -45,28 +46,43 @@ impl Header {
             json!([{ "index": 0, "delta": delta, "finish_reason": finish_reason }]),
         )
     }
+
+    fn last_chunks(&self, finish_reason: &str, usage: Option<Usage>) -> Vec<Value> {
+        let finish = self.chunk(json!({}), Some(finish_reason));
+        let usage = usage.map(|usage| self.usage(usage));
+        std::iter::once(finish).chain(usage).collect()
+    }
+
+    fn usage(&self, usage: Usage) -> Value {
+        let mut body = self.wrap("chat.completion.chunk", json!([]));
+        body["usage"] = usage_json(usage);
+        body
+    }
 }
 
-pub async fn buffer(
-    relay: &Relay,
-    mut turn: Box<dyn Turn>,
-    header: &Header,
-) -> Result<Json<Value>, ApiError> {
+pub async fn buffer(mut turn: OpenTurn, header: &Header) -> Result<Json<Value>, ApiError> {
     let mut text = String::new();
     let mut reasoning = String::new();
+    let mut details = Vec::new();
     let mut message = Map::from_iter([("role".to_owned(), json!("assistant"))]);
-    let (finish_reason, usage) = loop {
-        match turn.next().await? {
+    let mut finish_reason = "stop";
+    let mut total = None;
+    while let Some(event) = turn.next().await? {
+        match event {
             Event::Text(chunk) => text.push_str(&chunk),
             Event::Reasoning(chunk) => reasoning.push_str(&chunk),
-            Event::ToolCalls(calls) => {
+            Event::Thought(thought) => details.push(reasoning::detail(&thought)),
+            Event::ToolCalls { calls, usage, .. } => {
                 message.insert("tool_calls".into(), calls.iter().map(call_json).collect());
-                relay.suspend(turn, calls.into_iter().map(|call| call.id));
-                break ("tool_calls", None);
+                finish_reason = "tool_calls";
+                total = usage;
             }
-            Event::Finished { reason, usage } => break (finish_name(reason), usage),
+            Event::Finished { reason, usage } => {
+                finish_reason = finish_name(reason);
+                total = usage;
+            }
         }
-    };
+    }
     let content = if text.is_empty() && message.contains_key("tool_calls") {
         Value::Null
     } else {
@@ -76,11 +92,14 @@ pub async fn buffer(
     if !reasoning.is_empty() {
         message.insert("reasoning_content".into(), reasoning.into());
     }
+    if !details.is_empty() {
+        message.insert("reasoning_details".into(), details.into());
+    }
     let mut body = header.wrap(
         "chat.completion",
         json!([{ "index": 0, "message": message, "finish_reason": finish_reason }]),
     );
-    if let Some(usage) = usage {
+    if let Some(usage) = total {
         body["usage"] = usage_json(usage);
     }
     Ok(Json(body))
@@ -91,16 +110,15 @@ pub async fn buffer(
 ///
 /// A client that disconnects drops the stream, and with it the turn.
 pub async fn stream(
-    relay: Arc<Relay>,
-    mut turn: Box<dyn Turn>,
+    mut turn: OpenTurn,
     header: Header,
     include_usage: bool,
 ) -> Result<Sse<impl Stream<Item = Result<Frame, Infallible>>>, ApiError> {
-    let mut event = Ok(turn.next().await?);
+    let mut next = Ok(turn.next().await?);
     let frames = async_stream::stream! {
         let frame = |body: Value| Ok(Frame::default().data(body.to_string()));
         yield frame(header.chunk(json!({ "role": "assistant", "content": "" }), None));
-        loop {
+        while let Some(event) = next.transpose() {
             match event {
                 Ok(Event::Text(text)) => {
                     yield frame(header.chunk(json!({ "content": text }), None));
@@ -108,7 +126,11 @@ pub async fn stream(
                 Ok(Event::Reasoning(text)) => {
                     yield frame(header.chunk(json!({ "reasoning_content": text }), None));
                 }
-                Ok(Event::ToolCalls(calls)) => {
+                Ok(Event::Thought(thought)) => {
+                    let details = json!({ "reasoning_details": [reasoning::detail(&thought)] });
+                    yield frame(header.chunk(details, None));
+                }
+                Ok(Event::ToolCalls { calls, usage, .. }) => {
                     let deltas: Value = calls
                         .iter()
                         .enumerate()
@@ -118,28 +140,22 @@ pub async fn stream(
                             delta
                         })
                         .collect();
-                    // Suspend first: the client may answer as soon as it reads this.
-                    relay.suspend(turn, calls.into_iter().map(|call| call.id));
                     yield frame(header.chunk(json!({ "tool_calls": deltas }), None));
-                    yield frame(header.chunk(json!({}), Some("tool_calls")));
-                    break;
+                    for chunk in header.last_chunks("tool_calls", usage.filter(|_| include_usage)) {
+                        yield frame(chunk);
+                    }
                 }
                 Ok(Event::Finished { reason, usage }) => {
-                    yield frame(header.chunk(json!({}), Some(finish_name(reason))));
-                    if let Some(usage) = usage.filter(|_| include_usage) {
-                        let mut body = header.wrap("chat.completion.chunk", json!([]));
-                        body["usage"] = usage_json(usage);
-                        yield frame(body);
+                    for chunk in header.last_chunks(finish_name(reason), usage.filter(|_| include_usage)) {
+                        yield frame(chunk);
                     }
-                    break;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the answer was cut short");
                     yield frame(ApiError::from(error).body());
-                    break;
                 }
             }
-            event = turn.next().await;
+            next = turn.next().await;
         }
         yield Ok(Frame::default().data("[DONE]"));
     };
