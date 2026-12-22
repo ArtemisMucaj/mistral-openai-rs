@@ -1,8 +1,7 @@
 # mistral-openai-rs
 
-Runs an OpenAI-compatible API on localhost, answered by
-[Mistral Vibe](https://github.com/mistralai/mistral-vibe) through your Mistral
-account. Tool calling works.
+Runs an OpenAI-compatible API on localhost, answered by Mistral Vibe through
+your Mistral account. Tool calling works.
 
 ## Run
 
@@ -30,23 +29,6 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 Leave `model` out to use your account's default, or pick one from `/v1/models`.
 See `--help` for the port and other options.
-
-## What works
-
-- `/v1/responses` and `/v1/chat/completions`, streamed or not, and `/v1/models`
-- Tools, including parallel calls and several rounds
-- Images as base64 data URLs
-- Reasoning effort
-- `previous_response_id`, for the last 256 responses since the server started
-
-## Limits
-
-- `temperature`, `max_tokens`, `max_output_tokens` and similar settings are ignored.
-- A JSON answer format is a request to the model, not a guarantee.
-- Part of Vibe's own instructions stays in the prompt and uses some tokens.
-- With tools, `usage` comes with the final answer and covers every round.
-- Only function tools work. Built-in ones such as `web_search` are refused.
-- Anyone who can use this machine can use the server: it has no password.
 
 ## How it works
 
