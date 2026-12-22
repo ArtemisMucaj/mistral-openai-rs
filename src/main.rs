@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use mistral_openai_rs::application::{Agents, Relay};
+use mistral_openai_rs::application::{Agent, Agents, Relay};
 use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
+use mistral_openai_rs::connector::claude::{inventory, ClaudeAgent, Settings};
 use mistral_openai_rs::connector::http;
 use mistral_openai_rs::domain::RelayError;
 use tokio::net::TcpListener;
@@ -15,7 +16,7 @@ use tracing_subscriber::EnvFilter;
 
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
 
-/// Serve the OpenAI API, answered by Mistral Vibe.
+/// Serve the OpenAI API, answered by Mistral Vibe and Claude Code.
 #[derive(Parser)]
 #[command(version)]
 struct Options {
@@ -42,7 +43,11 @@ struct Options {
     #[arg(long, global = true, default_value = "vibe-acp")]
     agent: String,
 
-    /// Where to keep the agent's settings and sign-in
+    /// Also offer Claude models, through the `claude` command or another one
+    #[arg(long, value_name = "COMMAND", num_args = 0..=1, require_equals = true, default_missing_value = "claude")]
+    claude: Option<String>,
+
+    /// Where to keep the agents' settings, and Vibe's sign-in
     #[arg(long, global = true)]
     home: Option<PathBuf>,
 }
@@ -51,6 +56,9 @@ struct Options {
 enum Action {
     /// Sign in to Mistral
     Login,
+    /// List functions to the claude CLI, which starts this by itself
+    #[command(hide = true)]
+    ListTools { file: PathBuf },
 }
 
 #[tokio::main]
@@ -69,10 +77,16 @@ async fn main() -> Result<()> {
             .context("no data directory: pass --home")?
             .join(env!("CARGO_PKG_NAME")),
     };
+    if let Some(Action::ListTools { file }) = &options.action {
+        let tools = serde_json::from_slice(&std::fs::read(file)?)?;
+        inventory::serve(&tools, std::io::stdin().lock(), std::io::stdout())?;
+        return Ok(());
+    }
+    let claude_home = home.join("claude");
     let profile = Profile::new(home);
     match options.action {
         Some(Action::Login) => login(&options.agent, &profile),
-        None => {
+        _ => {
             let api_key = options.api_key.filter(|key| !key.is_empty());
             if api_key.is_none() && !options.listen.is_loopback() {
                 bail!("listening on {} needs an API key", options.listen);
@@ -82,7 +96,17 @@ async fn main() -> Result<()> {
                 command: options.agent,
                 profile,
             });
-            let relay = Relay::new(Arc::new(Agents::new(vec![Box::new(vibe)])), timeout);
+            // Vibe comes last: it takes any model name, or none.
+            let mut agents: Vec<Box<dyn Agent>> = vec![Box::new(vibe)];
+            if let Some(command) = options.claude {
+                let settings = Settings {
+                    command,
+                    home: claude_home,
+                    inventory: std::env::current_exe()?,
+                };
+                agents.insert(0, Box::new(ClaudeAgent::new(settings)));
+            }
+            let relay = Relay::new(Arc::new(Agents::new(agents)), timeout);
             let address = SocketAddr::new(options.listen, options.port);
             serve(address, api_key, Arc::new(relay)).await
         }
@@ -116,7 +140,7 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
             tracing::info!(models = names.join(", "), "agent ready");
         }
         // Requests get the same message until someone signs in.
-        Err(error @ RelayError::SignedOut) => tracing::warn!("{error}"),
+        Err(error @ RelayError::SignedOut(_)) => tracing::warn!("{error}"),
         Err(error) => return Err(error.into()),
     }
     tracing::info!("listening on http://{}/v1", listener.local_addr()?);

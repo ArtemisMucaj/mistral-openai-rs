@@ -1,4 +1,7 @@
+use std::sync::{Mutex, PoisonError};
+
 use async_trait::async_trait;
+use futures_util::future::join_all;
 
 use super::{Agent, Turn};
 use crate::domain::{Conversation, Model, RelayError};
@@ -7,11 +10,16 @@ use crate::domain::{Conversation, Model, RelayError};
 /// serves its model, so an agent that takes any name belongs at the end.
 pub struct Agents {
     agents: Vec<Box<dyn Agent>>,
+    /// What each agent failed with last, to log a problem only once.
+    failures: Mutex<Vec<Option<RelayError>>>,
 }
 
 impl Agents {
     pub fn new(agents: Vec<Box<dyn Agent>>) -> Self {
-        Self { agents }
+        Self {
+            failures: Mutex::new(vec![None; agents.len()]),
+            agents,
+        }
     }
 
     /// Without a model name, the last agent answers with its default model.
@@ -36,21 +44,33 @@ impl Agent for Agents {
 
     /// The models of every agent that works. Fails only if none does.
     async fn models(&self) -> Result<Vec<Model>, RelayError> {
+        let answers = join_all(self.agents.iter().map(|agent| agent.models())).await;
         let mut models = Vec::new();
         let mut failures = Vec::new();
-        for agent in &self.agents {
-            match agent.models().await {
-                Ok(offered) => models.extend(offered),
-                Err(error) => failures.push(error),
+        let mut known = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        for (answer, known) in answers.into_iter().zip(known.iter_mut()) {
+            let failure = match answer {
+                Ok(offered) => {
+                    models.extend(offered);
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            if let Some(error) = &failure {
+                if known.as_ref() != Some(error) {
+                    tracing::warn!("models left out: {error}");
+                }
+                failures.push(error.clone());
             }
+            *known = failure;
         }
-        if failures.len() == self.agents.len() {
-            return failures.pop().map_or(Ok(models), Err);
+        if failures.len() < self.agents.len() {
+            return Ok(models);
         }
-        for error in failures {
-            tracing::warn!(%error, "an agent is left out of the model list");
-        }
-        Ok(models)
+        // Being signed out is the failure that can end without a restart.
+        let signed_out = |error: &RelayError| matches!(error, RelayError::SignedOut(_));
+        let index = failures.iter().position(signed_out).unwrap_or(0);
+        failures.into_iter().nth(index).map_or(Ok(models), Err)
     }
 
     fn serves(&self, model: &str) -> bool {
@@ -77,7 +97,7 @@ mod tests {
 
         async fn models(&self) -> Result<Vec<Model>, RelayError> {
             if !self.works {
-                return Err(RelayError::SignedOut);
+                return Err(RelayError::SignedOut(self.prefix.into()));
             }
             Ok(vec![Model {
                 id: format!("{}-1", self.prefix),
@@ -127,7 +147,7 @@ mod tests {
         assert_eq!(ids(agents(true, false).models().await.unwrap()), ["a-1"]);
         assert_eq!(
             agents(false, false).models().await,
-            Err(RelayError::SignedOut)
+            Err(RelayError::SignedOut("a".into()))
         );
     }
 }

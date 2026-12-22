@@ -1,7 +1,8 @@
 # mistral-openai-rs
 
 Runs an OpenAI-compatible API on localhost, answered by Mistral Vibe through
-your Mistral account. Tool calling works.
+your Mistral account and, if you want, by Claude Code through your Claude plan.
+Tool calling works.
 
 ## Run
 
@@ -39,6 +40,20 @@ must then send:
 API_KEY=something-long mistral-openai-rs --listen 0.0.0.0
 ```
 
+## Claude
+
+With the `claude` command installed and signed in, add `--claude`:
+
+```sh
+mistral-openai-rs --claude
+```
+
+This adds the models `claude-opus`, `claude-sonnet` and `claude-haiku`. Exact
+names such as `claude-haiku-5-5` work too. All other requests still go to Vibe.
+
+On a server, set `CLAUDE_CODE_OAUTH_TOKEN` to what `claude setup-token` prints.
+Keep it to yourself: a Claude plan is for your own use, not for serving others.
+
 ## How it works
 
 It keeps one `vibe-acp` process running, with its own settings, separate from
@@ -46,12 +61,18 @@ your normal Vibe setup. Vibe's file and shell tools are turned off. Your tools
 are offered to Vibe instead. When the model calls one, the server hands the call
 to your client and Vibe waits for the result.
 
-`MISTRAL_API_KEY` is never passed on, so requests use the account you signed in
-with.
+For Claude, it runs `claude` once per request, with its tools and your settings
+turned off. When the model calls one of your tools, the run ends, and the next
+request starts a new one with the whole conversation. Claude Code adds the date
+to the conversation and, if you signed in with a browser, your email address.
+
+`MISTRAL_API_KEY` and `ANTHROPIC_API_KEY` are never passed on, so requests use
+the accounts you signed in with.
 
 ## Test
 
 ```sh
 cargo test
 cargo test --test real_agent -- --ignored   # real vibe-acp, scripted model
+cargo test --test claude -- --ignored       # real claude, uses your plan
 ```

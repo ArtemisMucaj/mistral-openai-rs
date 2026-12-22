@@ -71,10 +71,14 @@ impl Exchange {
         };
         let event = turn.next().await?;
         let call_ids: Option<Vec<String>> = match &event {
-            Event::ToolCalls(calls) => Some(calls.iter().map(|call| call.id.clone()).collect()),
+            Event::ToolCalls {
+                calls,
+                paused: true,
+                ..
+            } => Some(calls.iter().map(|call| call.id.clone()).collect()),
             _ => None,
         };
-        let complete = matches!(event, Event::ToolCalls(_) | Event::Finished { .. });
+        let complete = matches!(event, Event::ToolCalls { .. } | Event::Finished { .. });
         let frames = self.answer.push(event);
         if complete {
             // Both before the client hears of it: it may continue at once.

@@ -3,7 +3,7 @@ name = "mistral-openai-rs"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Local OpenAI-compatible server backed by Mistral Vibe"
+description = "Local OpenAI-compatible server backed by Mistral Vibe and Claude Code"
 repository = "https://github.com/ArtemisMucaj/mistral-openai-rs"
 
 [lib]
@@ -40,9 +40,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Command line
 clap = { version = "4", features = ["derive", "env"] }
 dirs = "6"
-
-uuid = { version = "1", features = ["v4"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "v5"] }
 
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
-tempfile = "3"

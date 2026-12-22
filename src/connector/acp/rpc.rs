@@ -274,7 +274,7 @@ fn error_from(error: &Value) -> RelayError {
         .unwrap_or("unknown error")
         .to_owned();
     match error["code"].as_i64() {
-        Some(SIGNED_OUT) => RelayError::SignedOut,
+        Some(SIGNED_OUT) => RelayError::SignedOut("run `mistral-openai-rs login`".into()),
         Some(RATE_LIMITED | PLAN_UPGRADE_NEEDED) => RelayError::RateLimited(message),
         Some(CONTEXT_TOO_LONG) => RelayError::ContextTooLong(message),
         Some(INVALID_PARAMS | INVALID_IMAGE | IMAGES_NOT_SUPPORTED) => {

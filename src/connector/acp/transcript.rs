@@ -3,9 +3,7 @@
 
 use std::fmt::Write;
 
-use crate::domain::{
-    AnswerFormat, Conversation, Image, Message, RelayError, Role, Tool, ToolChoice,
-};
+use crate::domain::{Conversation, Image, Message, RelayError, Role, Tool};
 
 /// A conversation rendered as one message.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -16,21 +14,15 @@ pub struct Prompt {
 }
 
 pub fn render(conversation: &Conversation) -> Result<Prompt, RelayError> {
-    let (system, history): (Vec<&Message>, Vec<&Message>) = conversation
-        .messages
-        .iter()
-        .partition(|message| message.role == Role::System);
-    if history.is_empty() && system.is_empty() {
+    let history: Vec<&Message> = conversation.history().collect();
+    let instructions = conversation.instructions();
+    if conversation.messages.is_empty() {
         return Err(RelayError::InvalidRequest("messages is empty".into()));
     }
 
     let mut sections = Vec::new();
-    let instructions = instructions(conversation, &system);
     if !instructions.is_empty() {
-        sections.push(format!(
-            "<instructions>\n{}\n</instructions>",
-            instructions.join("\n\n")
-        ));
+        sections.push(format!("<instructions>\n{instructions}\n</instructions>"));
     }
 
     match history.split_last() {
@@ -53,44 +45,8 @@ pub fn render(conversation: &Conversation) -> Result<Prompt, RelayError> {
             .iter()
             .flat_map(|message| message.images.iter().cloned())
             .collect(),
-        tools: offered_tools(conversation)?,
+        tools: conversation.offered_tools()?,
     })
-}
-
-fn offered_tools(conversation: &Conversation) -> Result<Vec<Tool>, RelayError> {
-    match &conversation.tool_choice {
-        ToolChoice::None => Ok(Vec::new()),
-        ToolChoice::Auto | ToolChoice::Required => Ok(conversation.tools.clone()),
-        ToolChoice::Named(name) => conversation
-            .tools
-            .iter()
-            .find(|tool| &tool.name == name)
-            .map(|tool| vec![tool.clone()])
-            .ok_or_else(|| {
-                RelayError::InvalidRequest(format!("tool_choice names unknown tool '{name}'"))
-            }),
-    }
-}
-
-fn instructions(conversation: &Conversation, system: &[&Message]) -> Vec<String> {
-    let mut parts: Vec<String> = system.iter().map(|message| message.text.clone()).collect();
-    if matches!(
-        conversation.tool_choice,
-        ToolChoice::Required | ToolChoice::Named(_)
-    ) {
-        parts.push("You must call at least one of the caller's functions.".into());
-    }
-    match &conversation.format {
-        AnswerFormat::Text => {}
-        AnswerFormat::Json => {
-            parts.push("Answer with one JSON object only: no prose, no code fence.".into());
-        }
-        AnswerFormat::Schema(schema) => parts.push(format!(
-            "Answer with one JSON document only: no prose, no code fence. \
-             It must match this JSON Schema:\n{schema}"
-        )),
-    }
-    parts
 }
 
 fn transcript(messages: &[&Message]) -> String {
@@ -130,7 +86,7 @@ fn with_image_notes(message: &Message) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::ToolCall;
+    use crate::domain::{ToolCall, ToolChoice};
     use serde_json::json;
 
     fn conversation(messages: Vec<Message>) -> Conversation {

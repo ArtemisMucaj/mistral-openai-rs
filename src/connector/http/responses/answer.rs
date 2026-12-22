@@ -89,7 +89,9 @@ impl Answer {
                 self.write(Kind::Message, &text, &mut events);
             }
             Event::Reasoning(text) => self.write(Kind::Reasoning, &text, &mut events),
-            Event::ToolCalls(calls) => {
+            Event::Thought(thought) => self.message.thoughts.push(thought),
+            Event::ToolCalls { calls, usage, .. } => {
+                self.body["usage"] = usage.map_or(Value::Null, usage_json);
                 self.close("completed", &mut events);
                 for call in calls {
                     self.call(&call, &mut events);

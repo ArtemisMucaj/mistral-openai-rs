@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::wire::{image, invalid, parameters};
+use super::reasoning;
 use crate::domain::{
     AnswerFormat, Conversation, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
 };
@@ -37,6 +38,7 @@ struct WireMessage {
     content: Option<Content>,
     tool_calls: Option<Vec<WireCall>>,
     tool_call_id: Option<String>,
+    reasoning_details: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,6 +145,7 @@ fn message(wire: WireMessage) -> Result<Message, RelayError> {
             message.text = texts.join("\n");
         }
     }
+    message.thoughts = reasoning::thoughts(&wire.reasoning_details.unwrap_or_default());
     message.tool_calls = wire
         .tool_calls
         .unwrap_or_default()

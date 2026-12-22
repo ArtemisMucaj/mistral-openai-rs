@@ -13,6 +13,8 @@ use super::super::wire::now;
 use crate::application::{Relay, Turn};
 use crate::domain::{Event, FinishReason, ToolCall, Usage};
 
+use super::reasoning;
+
 /// The fields every chunk of one answer repeats.
 pub struct Header {
     id: String,
@@ -45,6 +47,12 @@ impl Header {
             json!([{ "index": 0, "delta": delta, "finish_reason": finish_reason }]),
         )
     }
+
+    fn usage(&self, usage: Usage) -> Value {
+        let mut body = self.wrap("chat.completion.chunk", json!([]));
+        body["usage"] = usage_json(usage);
+        body
+    }
 }
 
 pub async fn buffer(
@@ -54,15 +62,23 @@ pub async fn buffer(
 ) -> Result<Json<Value>, ApiError> {
     let mut text = String::new();
     let mut reasoning = String::new();
+    let mut details = Vec::new();
     let mut message = Map::from_iter([("role".to_owned(), json!("assistant"))]);
     let (finish_reason, usage) = loop {
         match turn.next().await? {
             Event::Text(chunk) => text.push_str(&chunk),
             Event::Reasoning(chunk) => reasoning.push_str(&chunk),
-            Event::ToolCalls(calls) => {
+            Event::Thought(thought) => details.push(reasoning::detail(&thought)),
+            Event::ToolCalls {
+                calls,
+                usage,
+                paused,
+            } => {
                 message.insert("tool_calls".into(), calls.iter().map(call_json).collect());
-                relay.suspend(turn, calls.into_iter().map(|call| call.id));
-                break ("tool_calls", None);
+                if paused {
+                    relay.suspend(turn, calls.into_iter().map(|call| call.id));
+                }
+                break ("tool_calls", usage);
             }
             Event::Finished { reason, usage } => break (finish_name(reason), usage),
         }
@@ -75,6 +91,9 @@ pub async fn buffer(
     message.insert("content".into(), content);
     if !reasoning.is_empty() {
         message.insert("reasoning_content".into(), reasoning.into());
+    }
+    if !details.is_empty() {
+        message.insert("reasoning_details".into(), details.into());
     }
     let mut body = header.wrap(
         "chat.completion",
@@ -108,7 +127,11 @@ pub async fn stream(
                 Ok(Event::Reasoning(text)) => {
                     yield frame(header.chunk(json!({ "reasoning_content": text }), None));
                 }
-                Ok(Event::ToolCalls(calls)) => {
+                Ok(Event::Thought(thought)) => {
+                    let details = json!({ "reasoning_details": [reasoning::detail(&thought)] });
+                    yield frame(header.chunk(details, None));
+                }
+                Ok(Event::ToolCalls { calls, usage, paused }) => {
                     let deltas: Value = calls
                         .iter()
                         .enumerate()
@@ -119,17 +142,20 @@ pub async fn stream(
                         })
                         .collect();
                     // Suspend first: the client may answer as soon as it reads this.
-                    relay.suspend(turn, calls.into_iter().map(|call| call.id));
+                    if paused {
+                        relay.suspend(turn, calls.into_iter().map(|call| call.id));
+                    }
                     yield frame(header.chunk(json!({ "tool_calls": deltas }), None));
                     yield frame(header.chunk(json!({}), Some("tool_calls")));
+                    if let Some(usage) = usage.filter(|_| include_usage) {
+                        yield frame(header.usage(usage));
+                    }
                     break;
                 }
                 Ok(Event::Finished { reason, usage }) => {
                     yield frame(header.chunk(json!({}), Some(finish_name(reason))));
                     if let Some(usage) = usage.filter(|_| include_usage) {
-                        let mut body = header.wrap("chat.completion.chunk", json!([]));
-                        body["usage"] = usage_json(usage);
-                        yield frame(body);
+                        yield frame(header.usage(usage));
                     }
                     break;
                 }
