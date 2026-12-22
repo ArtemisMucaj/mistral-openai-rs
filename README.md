@@ -13,6 +13,13 @@ mistral-openai-rs login         # once
 mistral-openai-rs
 ```
 
+On Linux you can skip Rust and download a built binary instead of using `cargo install`:
+
+```sh
+gh release download --repo ArtemisMucaj/mistral-openai-rs --pattern "*$(uname -m)*.tar.gz"
+tar -xzf mistral-openai-rs-*.tar.gz -C ~/.local/bin
+```
+
 Then point any OpenAI client at `http://127.0.0.1:8787/v1`, with any API key:
 
 ```sh
