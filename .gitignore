@@ -1,0 +1,12 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+
+# Environment and logs
+.env
+*.log

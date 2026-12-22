@@ -1,0 +1,48 @@
+[package]
+name = "mistral-openai-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local OpenAI-compatible server backed by Mistral Vibe"
+repository = "https://github.com/ArtemisMucaj/mistral-openai-rs"
+
+[lib]
+name = "mistral_openai_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mistral-openai-rs"
+path = "src/main.rs"
+
+[dependencies]
+# Async
+async-stream = "0.3"
+async-trait = "0.1"
+futures-util = "0.3"
+tokio = { version = "1.35", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+toml = "1"
+
+# Server
+axum = "0.8"
+
+# Error handling
+anyhow = "1"
+thiserror = "2"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Command line
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+tempfile = "3"

@@ -1,0 +1,11 @@
+//! Value types shared by every layer. No I/O, no async.
+
+mod conversation;
+mod error;
+mod event;
+
+pub use conversation::{
+    AnswerFormat, Conversation, Image, Message, Prompt, Role, Tool, ToolCall, ToolChoice,
+};
+pub use error::RelayError;
+pub use event::{Event, FinishReason, Model, Usage};
