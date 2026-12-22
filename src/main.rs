@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use mistral_openai_rs::application::{Agent, Agents, Relay};
 use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
 use mistral_openai_rs::connector::claude::{inventory, ClaudeAgent, Settings};
@@ -44,7 +44,7 @@ struct Options {
     agent: String,
 
     /// Also offer Claude models, through the `claude` command or another one
-    #[arg(long, value_name = "COMMAND", num_args = 0..=1, require_equals = true, default_missing_value = "claude")]
+    #[arg(long, global = true, value_name = "COMMAND", num_args = 0..=1, require_equals = true, default_missing_value = "claude")]
     claude: Option<String>,
 
     /// Where to keep the agents' settings, and Vibe's sign-in
@@ -54,11 +54,23 @@ struct Options {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Sign in to Mistral
-    Login,
+    /// Sign in to one of the agents
+    Login {
+        #[arg(value_enum, default_value_t = Account::Vibe)]
+        account: Account,
+    },
     /// List functions to the claude CLI, which starts this by itself
     #[command(hide = true)]
     ListTools { file: PathBuf },
+}
+
+/// Each agent has a sign-in of its own.
+#[derive(Clone, Copy, ValueEnum)]
+enum Account {
+    /// Mistral account, kept apart from your normal Vibe setup
+    Vibe,
+    /// Claude plan, shared with your normal Claude Code
+    Claude,
 }
 
 #[tokio::main]
@@ -85,7 +97,10 @@ async fn main() -> Result<()> {
     let claude_home = home.join("claude");
     let profile = Profile::new(home);
     match options.action {
-        Some(Action::Login) => login(&options.agent, &profile),
+        Some(Action::Login { account }) => match account {
+            Account::Vibe => login_to_vibe(&options.agent, &profile),
+            Account::Claude => login_to_claude(options.claude.as_deref().unwrap_or("claude")),
+        },
         _ => {
             let api_key = options.api_key.filter(|key| !key.is_empty());
             if api_key.is_none() && !options.listen.is_loopback() {
@@ -113,15 +128,30 @@ async fn main() -> Result<()> {
     }
 }
 
-fn login(command: &str, profile: &Profile) -> Result<()> {
+fn login_to_vibe(command: &str, profile: &Profile) -> Result<()> {
     profile.install()?;
-    let status = Command::new(command)
+    let mut setup = Command::new(command);
+    setup
         .arg("--setup")
         .env("VIBE_HOME", &profile.home)
-        .env_remove("MISTRAL_API_KEY")
+        .env_remove("MISTRAL_API_KEY");
+    sign_in(setup)
+}
+
+fn login_to_claude(command: &str) -> Result<()> {
+    let mut login = Command::new(command);
+    login
+        .args(["auth", "login", "--claudeai"])
+        .env_remove("ANTHROPIC_API_KEY");
+    sign_in(login)
+}
+
+fn sign_in(mut command: Command) -> Result<()> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let status = command
         .env_remove("API_KEY")
         .status()
-        .with_context(|| format!("could not start `{command}`: is Mistral Vibe installed?"))?;
+        .with_context(|| format!("could not start `{name}`: is it installed?"))?;
     if !status.success() {
         bail!("sign-in did not finish");
     }

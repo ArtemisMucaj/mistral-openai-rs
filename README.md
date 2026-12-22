@@ -9,7 +9,7 @@ Tool calling works.
 ```sh
 uv tool install mistral-vibe    # provides vibe-acp
 cargo install --git https://github.com/ArtemisMucaj/mistral-openai-rs
-mistral-openai-rs login         # once
+mistral-openai-rs login vibe    # once
 mistral-openai-rs
 ```
 
@@ -42,11 +42,15 @@ API_KEY=something-long mistral-openai-rs --listen 0.0.0.0
 
 ## Claude
 
-With the `claude` command installed and signed in, add `--claude`:
+With the `claude` command installed, sign in once and add `--claude`:
 
 ```sh
+mistral-openai-rs login claude
 mistral-openai-rs --claude
 ```
+
+Vibe and Claude then answer side by side, each with its own account. Being
+signed out of one does not affect the other.
 
 This adds the models `claude-opus`, `claude-sonnet` and `claude-haiku`. Exact
 names such as `claude-haiku-5-5` work too. All other requests still go to Vibe.

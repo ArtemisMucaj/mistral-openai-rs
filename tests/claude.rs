@@ -196,8 +196,8 @@ async fn reports_how_an_answer_ended() {
 async fn explains_failures() {
     for (scenario, status, message) in [
         ("rate_limit", 429, "limit reached, it resets in"),
-        ("auth_failed", 401, "claude auth login"),
-        ("signed_out", 401, "claude auth login"),
+        ("auth_failed", 401, "login claude"),
+        ("signed_out", 401, "login claude"),
         ("too_long", 400, "too long"),
         ("api_key", 502, "API key"),
         ("old_version", 502, "too old"),

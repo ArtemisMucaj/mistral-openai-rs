@@ -13,7 +13,7 @@ use crate::application::{ToolResults, Turn};
 use crate::domain::{Event, RelayError, Tool, Usage};
 
 pub const SIGN_IN: &str =
-    "run `claude auth login`, or set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`";
+    "run `mistral-openai-rs login claude`, or set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`";
 /// The CLI lists these even when all its tools are off. They reach nothing.
 const HARMLESS_TOOLS: &[&str] = &["ListMcpResourcesTool", "ReadMcpResourceTool"];
 
