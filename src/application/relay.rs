@@ -2,7 +2,6 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::transcript;
 use super::{Agent, ToolResults, Turn};
 use crate::domain::{Conversation, Message, Model, RelayError, Role};
 
@@ -40,7 +39,7 @@ impl Relay {
         if let Some(turn) = self.resume(&conversation.messages)? {
             return Ok(turn);
         }
-        self.agent.start(transcript::render(conversation)?).await
+        self.agent.start(conversation).await
     }
 
     /// Keep a turn that is waiting for the results of `call_ids`.

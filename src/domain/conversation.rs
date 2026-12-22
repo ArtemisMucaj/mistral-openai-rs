@@ -82,13 +82,3 @@ pub struct Conversation {
     pub tool_choice: ToolChoice,
     pub format: AnswerFormat,
 }
-
-/// What an agent is asked to answer: a conversation rendered as one message.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Prompt {
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub text: String,
-    pub images: Vec<Image>,
-    pub tools: Vec<Tool>,
-}

@@ -5,6 +5,7 @@ mod options;
 mod profile;
 mod rpc;
 mod toolbox;
+mod transcript;
 mod turn;
 
 pub use agent::{AcpAgent, Launcher, ProcessLauncher, Streams};

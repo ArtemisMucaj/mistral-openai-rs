@@ -11,9 +11,10 @@ use super::options;
 use super::profile::Profile;
 use super::rpc::Connection;
 use super::toolbox::{Toolbox, ToolboxServer, SERVER_NAME};
+use super::transcript;
 use super::turn::AcpTurn;
 use crate::application::{Agent, Turn};
-use crate::domain::{Model, Prompt, RelayError};
+use crate::domain::{Conversation, Model, RelayError};
 
 const PROTOCOL_VERSION: u64 = 1;
 /// The agent release the profile was checked against.
@@ -154,7 +155,8 @@ impl AcpAgent {
 
 #[async_trait]
 impl Agent for AcpAgent {
-    async fn start(&self, prompt: Prompt) -> Result<Box<dyn Turn>, RelayError> {
+    async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
+        let prompt = transcript::render(conversation)?;
         let (connection, tools) = self.connect().await?;
         let toolbox = Arc::new(Toolbox::new(prompt.tools));
         let access = (!toolbox.is_empty()).then(|| tools.open(Arc::clone(&toolbox)));
@@ -180,8 +182,8 @@ impl Agent for AcpAgent {
             &connection,
             &session_id,
             session,
-            prompt.model.as_deref(),
-            prompt.effort.as_deref(),
+            conversation.model.as_deref(),
+            conversation.effort.as_deref(),
         )
         .await?;
 
@@ -204,8 +206,16 @@ impl Agent for AcpAgent {
         connection.abandon(&session_id(&session)?);
         Ok(options::values(&session, "model")
             .into_iter()
-            .map(|id| Model { id: id.to_owned() })
+            .map(|id| Model {
+                id: id.to_owned(),
+                owner: "mistralai",
+            })
             .collect())
+    }
+
+    /// Only the agent itself knows its models, and it refuses unknown ones.
+    fn serves(&self, _model: &str) -> bool {
+        true
     }
 }
 

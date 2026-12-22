@@ -89,7 +89,7 @@ async fn models(State(api): State<Api>) -> Result<Json<Value>, ApiError> {
         .models()
         .await?
         .into_iter()
-        .map(|model| json!({ "id": model.id, "object": "model", "created": 0, "owned_by": "mistralai" }))
+        .map(|model| json!({ "id": model.id, "object": "model", "created": 0, "owned_by": model.owner }))
         .collect();
     Ok(Json(json!({ "object": "list", "data": models })))
 }

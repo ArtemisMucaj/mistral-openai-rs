@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use mistral_openai_rs::application::Relay;
+use mistral_openai_rs::application::{Agents, Relay};
 use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
 use mistral_openai_rs::connector::http;
 use mistral_openai_rs::domain::RelayError;
@@ -78,13 +78,11 @@ async fn main() -> Result<()> {
                 bail!("listening on {} needs an API key", options.listen);
             }
             let timeout = Duration::from_secs(options.tool_timeout);
-            let relay = Relay::new(
-                Arc::new(AcpAgent::new(ProcessLauncher {
-                    command: options.agent,
-                    profile,
-                })),
-                timeout,
-            );
+            let vibe = AcpAgent::new(ProcessLauncher {
+                command: options.agent,
+                profile,
+            });
+            let relay = Relay::new(Arc::new(Agents::new(vec![Box::new(vibe)])), timeout);
             let address = SocketAddr::new(options.listen, options.port);
             serve(address, api_key, Arc::new(relay)).await
         }
