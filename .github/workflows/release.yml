@@ -16,13 +16,15 @@ env:
 
 jobs:
   build:
+    # The oldest Ubuntu on offer: a binary needs at least the glibc it was
+    # built with.
     strategy:
       matrix:
         include:
-        - target: x86_64-unknown-linux-musl
-          runner: ubuntu-latest
-        - target: aarch64-unknown-linux-musl
-          runner: ubuntu-24.04-arm
+        - target: x86_64-unknown-linux-gnu
+          runner: ubuntu-22.04
+        - target: aarch64-unknown-linux-gnu
+          runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
@@ -44,10 +46,6 @@ jobs:
       run: |
         binary="target/$TARGET/release/mistral-openai-rs"
         "$binary" --help > /dev/null
-        if readelf -l "$binary" | grep -q INTERP; then
-          echo "::error::the binary is not static"
-          exit 1
-        fi
         archive="mistral-openai-rs-$TARGET.tar.gz"
         tar -czf "$archive" -C "target/$TARGET/release" mistral-openai-rs
         sha256sum "$archive" > "$archive.sha256"
