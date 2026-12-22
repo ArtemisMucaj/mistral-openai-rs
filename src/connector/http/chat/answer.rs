@@ -2,14 +2,14 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::response::sse::{Event as Frame, KeepAlive, Sse};
 use axum::Json;
 use futures_util::Stream;
 use serde_json::{json, Map, Value};
 
-use super::error::ApiError;
+use super::super::error::ApiError;
+use super::super::wire::now;
 use crate::application::{Relay, Turn};
 use crate::domain::{Event, FinishReason, ToolCall, Usage};
 
@@ -24,9 +24,7 @@ impl Header {
     pub fn new(model: Option<&str>) -> Self {
         Self {
             id: format!("chatcmpl-{}", uuid::Uuid::new_v4().simple()),
-            created: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs()),
+            created: now(),
             model: model.unwrap_or("default").to_owned(),
         }
     }

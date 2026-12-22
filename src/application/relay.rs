@@ -60,10 +60,12 @@ impl Relay {
     }
 
     fn resume(&self, messages: &[Message]) -> Result<Option<Box<dyn Turn>>, RelayError> {
+        // Some clients put each result right after its call, so calls may sit
+        // between the results.
         let results: ToolResults = messages
             .iter()
             .rev()
-            .take_while(|message| message.role == Role::Tool)
+            .take_while(|message| message.role == Role::Tool || !message.tool_calls.is_empty())
             .filter_map(|message| Some((message.tool_call_id.clone()?, message.text.clone())))
             .collect();
         let mut suspended = self.lock();

@@ -4,10 +4,11 @@
 //! `max_tokens`, are accepted and ignored: most clients always send them.
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use super::super::wire::{image, invalid, parameters};
 use crate::domain::{
-    AnswerFormat, Conversation, Image, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
+    AnswerFormat, Conversation, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
 };
 
 #[derive(Debug, Deserialize)]
@@ -116,10 +117,6 @@ impl ChatRequest {
     }
 }
 
-fn invalid(message: impl Into<String>) -> RelayError {
-    RelayError::InvalidRequest(message.into())
-}
-
 fn message(wire: WireMessage) -> Result<Message, RelayError> {
     let role = match wire.role.as_str() {
         "system" | "developer" => Role::System,
@@ -160,25 +157,12 @@ fn message(wire: WireMessage) -> Result<Message, RelayError> {
     Ok(message)
 }
 
-fn image(url: &str) -> Result<Image, RelayError> {
-    url.strip_prefix("data:")
-        .and_then(|rest| rest.split_once(";base64,"))
-        .map(|(mime_type, data)| Image {
-            mime_type: mime_type.to_owned(),
-            data: data.to_owned(),
-        })
-        .ok_or_else(|| invalid("images must be base64 data URLs"))
-}
-
 fn tool(wire: WireTool) -> Result<Tool, RelayError> {
     match wire.function {
         Some(function) if wire.kind == "function" => Ok(Tool {
             name: function.name,
             description: function.description.unwrap_or_default(),
-            parameters: function
-                .parameters
-                .filter(|schema| schema.get("type").is_some())
-                .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+            parameters: parameters(function.parameters),
         }),
         _ => Err(invalid(format!("unsupported tool type '{}'", wire.kind))),
     }
@@ -214,6 +198,8 @@ fn answer_format(format: Option<Value>) -> Result<AnswerFormat, RelayError> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn parse(body: Value) -> Result<Conversation, RelayError> {

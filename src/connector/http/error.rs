@@ -33,6 +33,24 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "invalid_request_error", message)
     }
 
+    pub fn unknown_response(id: &str) -> Self {
+        Self {
+            code: Some("previous_response_not_found"),
+            ..Self::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                format!(
+                    "previous response '{id}' is not known, send the whole conversation instead"
+                ),
+            )
+        }
+    }
+
+    /// The error of a response that failed after it started.
+    pub fn failure(&self) -> Value {
+        json!({ "code": self.code.unwrap_or("server_error"), "message": self.message })
+    }
+
     pub fn body(&self) -> Value {
         json!({ "error": {
             "message": self.message,
