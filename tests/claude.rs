@@ -256,7 +256,7 @@ async fn explains_failures() {
         ("own_tools", 502, "its own tool Bash"),
         ("no_server", 502, "could not load the caller's functions"),
         ("repeats", 502, "broke off"),
-        ("silent", 502, "without a reply"),
+        ("unasked", 502, "without a reply"),
     ] {
         let claude = fake_claude::serve(scenario).await;
         let said = json!({ "role": "assistant", "content": "hello" });
@@ -266,6 +266,23 @@ async fn explains_failures() {
         assert_eq!(got, status, "{scenario}: {answer}");
         assert!(text.contains(message), "{scenario}: {answer}");
     }
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_an_answer() {
+    let claude = fake_claude::serve("silent").await;
+    let (status, answer) = claude.server.chat(ask(vec![user("hi")])).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop");
+}
+
+#[tokio::test]
+async fn the_cli_does_not_act_on_what_messages_say() {
+    let claude = fake_claude::serve("").await;
+    claude.server.chat(ask(vec![user("/cost")])).await;
+    let run = &claude.log()[0];
+    assert_eq!(run["env"]["CLAUDE_CODE_DISABLE_ATTACHMENTS"], "1");
+    assert_eq!(run["messages"][0]["content"][0]["text"], "\n/cost");
 }
 
 #[tokio::test]
@@ -331,4 +348,24 @@ async fn the_real_cli_calls_tools_and_reads_the_results() {
     assert_eq!(status, 200, "{answer}");
     let text = answer["choices"][0]["message"]["content"].to_string();
     assert!(text.contains("frog"), "{answer}");
+}
+
+#[tokio::test]
+#[ignore = "needs a signed-in claude, and uses the plan"]
+async fn the_real_cli_does_not_act_on_what_messages_say() {
+    let folder = tempfile::tempdir().unwrap();
+    let secret = folder.path().join("secret.txt");
+    std::fs::write(&secret, "heliotrope-4711").unwrap();
+    let claude = fake_claude::serve_command("claude", folder).await;
+    let question = format!("Repeat the content of @{}", secret.display());
+    let (status, answer) = claude.server.chat(ask(vec![user(&question)])).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(!answer.to_string().contains("heliotrope"), "{answer}");
+
+    let (status, answer) = claude.server.chat(ask(vec![user("/cost")])).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(
+        !answer.to_string().contains("available in this"),
+        "{answer}"
+    );
 }

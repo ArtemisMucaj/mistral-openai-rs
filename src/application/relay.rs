@@ -35,6 +35,7 @@ impl Relay {
 
     /// Results for a turn that is gone (expired, or lost in a restart) are not
     /// an error: the history holds them, so a new turn can pick up from there.
+    /// So can one for results with images, which a paused turn cannot take.
     pub async fn open(
         self: &Arc<Self>,
         conversation: &Conversation,
@@ -67,10 +68,16 @@ impl Relay {
     fn resume(&self, messages: &[Message]) -> Result<Option<Box<dyn Turn>>, RelayError> {
         // Some clients put each result right after its call, so calls may sit
         // between the results.
-        let results: ToolResults = messages
+        let answers = messages
             .iter()
             .rev()
-            .take_while(|message| message.role == Role::Tool || !message.tool_calls.is_empty())
+            .take_while(|message| message.role == Role::Tool || !message.tool_calls.is_empty());
+        let with_images: HashSet<&String> = answers
+            .clone()
+            .filter(|message| !message.images.is_empty())
+            .filter_map(|message| message.tool_call_id.as_ref())
+            .collect();
+        let results: ToolResults = answers
             .filter_map(|message| Some((message.tool_call_id.clone()?, message.text.clone())))
             .collect();
         let mut suspended = self.lock();
@@ -89,7 +96,13 @@ impl Relay {
                 "missing a tool message for tool_call_id '{missing}'"
             )));
         }
-        let mut turn = suspended.swap_remove(index).turn;
+        let Suspended {
+            call_ids, mut turn, ..
+        } = suspended.swap_remove(index);
+        let has_images = call_ids.iter().any(|id| with_images.contains(id));
+        if has_images || !turn.is_alive() {
+            return Ok(None);
+        }
         turn.submit(results);
         Ok(Some(turn))
     }

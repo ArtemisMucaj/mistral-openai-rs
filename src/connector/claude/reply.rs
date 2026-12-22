@@ -29,9 +29,7 @@ pub struct Reply {
     stop_reason: Option<String>,
     /// What this answer has used so far.
     usage: Value,
-    /// Whether anything reached the caller.
-    started: bool,
-    /// Whether any of that was text.
+    /// Whether any text reached the caller.
     spoke: bool,
 }
 
@@ -43,7 +41,6 @@ impl Reply {
             calls: Vec::new(),
             stop_reason: None,
             usage: Value::Null,
-            started: false,
             spoke: false,
         }
     }
@@ -57,7 +54,6 @@ impl Reply {
             "content_block_stop" => self.close(index),
             _ => None,
         };
-        self.started |= out.is_some();
         self.spoke |= matches!(out, Some(Event::Text(_)));
         out
     }
@@ -70,14 +66,15 @@ impl Reply {
         self.stop_reason.as_deref() == Some("tool_use")
     }
 
-    /// The last event, or `None` if the model said nothing.
+    /// The last event, or `None` if the model was never asked.
     pub fn finish(&mut self, usage: Option<Usage>) -> Option<Event> {
         if !self.calls.is_empty() {
             let calls = std::mem::take(&mut self.calls);
             return Some(Event::ToolCalls { calls, usage });
         }
         let reason = FinishReason::Stop;
-        self.started.then_some(Event::Finished { reason, usage })
+        let answered = self.stop_reason.is_some();
+        answered.then_some(Event::Finished { reason, usage })
     }
 
     /// The CLI asks again by itself when an answer breaks off, so what is left

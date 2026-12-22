@@ -241,6 +241,9 @@ async fn read_lines(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
+                Ok(message) if !message.is_object() => {
+                    tracing::warn!("ignored a line that is not a message");
+                }
                 Ok(message) => {
                     lock(&routes).heard = Instant::now();
                     dispatch(message, &routes, &outgoing);

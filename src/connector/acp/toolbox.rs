@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -25,6 +25,8 @@ use crate::domain::{RelayError, Tool};
 pub const SERVER_NAME: &str = "host";
 /// The agent groups the functions of an MCP server under this prefix.
 pub const FUNCTION_GROUP: &str = "mcp_host";
+/// Arguments may hold whole documents.
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 struct Approved {
     alias: String,
@@ -82,20 +84,40 @@ impl Toolbox {
         text
     }
 
-    /// The agent may add defaults to the arguments, so a call that matches by
-    /// name alone is accepted when none matches exactly.
+    /// The agent may add defaults to the arguments or change how they are
+    /// written. A call that could be one of several gets no result, because it
+    /// might be that of another.
     fn take_result(&self, alias: &str, arguments: &Value) -> Option<String> {
         let mut approved = self.lock();
-        let index = approved
-            .iter()
-            .position(|entry| entry.alias == alias && &entry.arguments == arguments)
-            .or_else(|| approved.iter().position(|entry| entry.alias == alias))?;
+        let find = |fits: &dyn Fn(&Value) -> bool| {
+            let mut found = approved
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.alias == alias && fits(&entry.arguments));
+            let (index, first) = found.next()?;
+            // Calls with equal arguments can swap their results.
+            found
+                .all(|(_, other)| other.arguments == first.arguments)
+                .then_some(index)
+        };
+        let index = find(&|approved| approved == arguments)
+            .or_else(|| find(&|approved| extends(arguments, approved)))
+            .or_else(|| find(&|_| true))?;
         Some(approved.remove(index).result)
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Approved>> {
         self.approved.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Whether `arguments` are the `approved` ones, with others added.
+fn extends(arguments: &Value, approved: &Value) -> bool {
+    approved.as_object().is_some_and(|approved| {
+        approved
+            .iter()
+            .all(|(key, value)| arguments.get(key) == Some(value))
+    })
 }
 
 fn alias(name: &str) -> String {
@@ -127,6 +149,7 @@ impl ToolboxServer {
         let shelf = Shelf::default();
         let router = Router::new()
             .route("/{token}", post(answer))
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .with_state(Arc::clone(&shelf));
         let task = tokio::spawn(async move {
             if let Err(error) = axum::serve(listener, router).await {
@@ -237,5 +260,18 @@ mod tests {
             Some("one")
         );
         assert_eq!(toolbox.take_result("f", &json!({})), None);
+    }
+
+    #[test]
+    fn results_are_never_swapped() {
+        let toolbox = Toolbox::new(vec![tool("f")]);
+        toolbox.approve("f", json!({ "a": 1 }), "one".into());
+        toolbox.approve("f", json!({ "a": 2 }), "two".into());
+        // The agent added a default.
+        let call = json!({ "a": 2, "b": null });
+        assert_eq!(toolbox.take_result("f", &call).as_deref(), Some("two"));
+        toolbox.approve("f", json!({ "a": 3 }), "three".into());
+        // It could be either.
+        assert_eq!(toolbox.take_result("f", &json!({ "a": "1" })), None);
     }
 }

@@ -98,6 +98,9 @@ def answer(messages, tools):
     for reason in ("max_tokens", "refusal"):
         if reason in SCENARIO:
             return stop_early(reason, tools)
+    if "unasked" in SCENARIO:
+        result(result="/cost isn't available in this environment.")
+        return 0
     start_message()
     if "repeats" in SCENARIO:
         block(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "echo"}])

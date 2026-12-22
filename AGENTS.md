@@ -17,3 +17,7 @@
   the caller's functions, and a run that turns on any other tool is refused.
 - Earlier user messages go to the Claude CLI one at a time, each after the
   result of the one before. Otherwise it reorders them.
+- Both agents act on what a prompt says: `/command` runs a command and `@path`
+  reads a file of the host. The caller's words must never reach them that way.
+  Vibe gets them as a resource, not as text. Claude runs with attachments off,
+  and no message starts with a slash.

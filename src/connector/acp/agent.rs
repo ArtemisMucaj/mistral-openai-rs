@@ -18,6 +18,8 @@ use crate::connector::command::{isolated, unavailable, unwritable};
 use crate::domain::{Conversation, Model, RelayError};
 
 const PROTOCOL_VERSION: u64 = 1;
+/// Goes before the caller's words, which are attached as a resource.
+const LEAD: &str = "Answer this request.";
 /// The agent release the profile was checked against.
 const TESTED_VERSION: &str = "3.2";
 /// For the system keyring, which holds the sign-in.
@@ -162,7 +164,13 @@ impl Agent for AcpAgent {
         )
         .await?;
 
-        let mut content = vec![json!({ "type": "text", "text": text })];
+        // In a text block, the agent would run commands such as `/proxy-setup`
+        // and read the images that the text names with `@`.
+        let resource = json!({ "uri": "request", "mimeType": "text/plain", "text": text });
+        let mut content = vec![
+            json!({ "type": "text", "text": LEAD }),
+            json!({ "type": "resource", "resource": resource }),
+        ];
         content.extend(prompt.images.into_iter().map(
             |image| json!({ "type": "image", "mimeType": image.mime_type, "data": image.data }),
         ));

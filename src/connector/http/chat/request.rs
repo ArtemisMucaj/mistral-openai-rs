@@ -194,7 +194,10 @@ fn answer_format(format: Option<Value>) -> Result<AnswerFormat, RelayError> {
     match format["type"].as_str() {
         None | Some("text") => Ok(AnswerFormat::Text),
         Some("json_object") => Ok(AnswerFormat::Json),
-        Some("json_schema") => Ok(AnswerFormat::Schema(format["json_schema"]["schema"].take())),
+        Some("json_schema") => format
+            .pointer_mut("/json_schema/schema")
+            .map(|schema| AnswerFormat::Schema(schema.take()))
+            .ok_or_else(|| invalid("response_format needs a json_schema with a schema")),
         Some(other) => Err(invalid(format!("unsupported response_format '{other}'"))),
     }
 }
@@ -238,5 +241,9 @@ mod tests {
             { "type": "image_url", "image_url": { "url": "https://example.com/a.png" } },
         ]}]}))
         .is_err());
+        for schema in [json!("x"), json!([]), Value::Null] {
+            let format = json!({ "type": "json_schema", "json_schema": schema });
+            assert!(parse(json!({ "messages": user, "response_format": format })).is_err());
+        }
     }
 }

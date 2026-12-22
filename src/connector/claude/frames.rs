@@ -118,7 +118,10 @@ fn blocks(message: &Message, functions: &Functions) -> Vec<Value> {
         .filter(|thought| thought.format == THOUGHT_FORMAT)
         .map(thought)
         .collect();
-    if !message.text.trim().is_empty() {
+    if message.role == Role::User && message.text.starts_with('/') {
+        // The CLI would run it as a command, but not after a line break.
+        content.push(text(&format!("\n{}", message.text)));
+    } else if !message.text.trim().is_empty() {
         content.push(text(&message.text));
     }
     content.extend(message.images.iter().map(|image| {

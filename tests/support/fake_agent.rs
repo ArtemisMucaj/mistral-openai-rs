@@ -105,7 +105,10 @@ async fn run(
                 let _ = waiting.unwrap().send(message["result"].clone());
             }
             method if method == ignores => {}
-            Some("initialize") => reply(json!({ "agentInfo": { "version": "3.2.7" } })),
+            Some("initialize") => {
+                let _ = output.send(json!("not a message"));
+                reply(json!({ "agentInfo": { "version": "3.2.7" } }));
+            }
             Some("session/new") if !signed_in => fail(-32000, "Sign in to continue."),
             Some("session/new") => {
                 let id = format!("s{}", sessions.len());
@@ -142,7 +145,10 @@ async fn run(
                 }
             }
             Some("session/prompt") => {
-                let text = params["prompt"][0]["text"].as_str().unwrap().to_owned();
+                // Vibe acts on commands and file mentions in text blocks.
+                assert_eq!(params["prompt"][0]["text"], "Answer this request.");
+                let request = &params["prompt"][1]["resource"]["text"];
+                let text = request.as_str().unwrap().to_owned();
                 log.prompts.lock().unwrap().push(text.clone());
                 if text.contains("crash") {
                     break;

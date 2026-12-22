@@ -29,6 +29,8 @@ const FIXED_VARIABLES: &[(&str, &str)] = &[
     ("DISABLE_COMPACT", "1"),
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    // The CLI reads any file that a message names with `@` otherwise.
+    ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
     // Lists every tool up front.
     ("ENABLE_TOOL_SEARCH", "false"),
     ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS),

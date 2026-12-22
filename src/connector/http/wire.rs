@@ -20,7 +20,28 @@ pub fn image(url: &str) -> Result<Image, RelayError> {
 
 /// A function's parameters, or an empty object schema if it declares none.
 pub fn parameters(schema: Option<Value>) -> Value {
-    schema
-        .filter(|schema| schema.get("type").is_some())
-        .unwrap_or_else(|| json!({ "type": "object", "properties": {} }))
+    match schema {
+        Some(Value::Object(mut schema)) if !schema.is_empty() => {
+            // Agents insist on a type, but callers may leave it out.
+            schema.entry("type").or_insert_with(|| "object".into());
+            schema.into()
+        }
+        _ => json!({ "type": "object", "properties": {} }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_schemas_that_name_no_type() {
+        let schema = json!({ "properties": { "city": {} }, "required": ["city"] });
+        let kept = parameters(Some(schema));
+        assert_eq!(kept["type"], "object");
+        assert_eq!(kept["required"][0], "city");
+        for none in [None, Some(Value::Null), Some(json!({}))] {
+            assert_eq!(parameters(none)["type"], "object");
+        }
+    }
 }

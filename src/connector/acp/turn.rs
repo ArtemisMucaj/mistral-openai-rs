@@ -206,6 +206,10 @@ impl Turn for AcpTurn {
         !self.held.is_empty()
     }
 
+    fn is_alive(&self) -> bool {
+        !self.connection.is_closed()
+    }
+
     fn submit(&mut self, mut results: ToolResults) {
         for call in &mut self.calls {
             if let Some(result) = results.remove(&call.id) {

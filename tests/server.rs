@@ -199,6 +199,33 @@ async fn late_tool_results_start_a_new_turn() {
 }
 
 #[tokio::test]
+async fn results_for_an_agent_that_crashed_start_a_new_turn() {
+    let (server, log) = start(LONG).await;
+    let messages = vec![user("weather?")];
+    let (_, first) = server.chat(weather_request(&messages)).await;
+    server.chat(json!({ "messages": [user("crash")] })).await;
+    let messages = with_results(messages, &first, forecast);
+    let (status, answer) = server.chat(weather_request(&messages)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(*log.launches.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn results_with_images_reach_the_agent() {
+    let (server, log) = start(LONG).await;
+    let messages = vec![user("weather?")];
+    let (_, first) = server.chat(weather_request(&messages)).await;
+    let mut messages = with_results(messages, &first, forecast);
+    messages.last_mut().unwrap()["content"] = json!([
+        { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+    ]);
+    let (status, answer) = server.chat(weather_request(&messages)).await;
+    assert_eq!(status, 200, "{answer}");
+    let prompts = log.prompts.lock().unwrap();
+    assert!(prompts[1].contains("[1 image(s) attached here]"));
+}
+
+#[tokio::test]
 async fn cancels_when_the_client_leaves() {
     let (server, log) = start(LONG).await;
     let body = json!({ "messages": [user("hang")], "stream": true });

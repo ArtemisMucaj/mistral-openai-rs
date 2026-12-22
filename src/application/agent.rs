@@ -31,6 +31,11 @@ pub trait Turn: Send {
         false
     }
 
+    /// Whether a paused turn can still go on.
+    fn is_alive(&self) -> bool {
+        true
+    }
+
     /// Give a paused turn the results of the calls last reported.
     fn submit(&mut self, _results: ToolResults) {}
 }
