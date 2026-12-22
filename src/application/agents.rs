@@ -58,7 +58,13 @@ impl Agent for Agents {
             };
             if let Some(error) = &failure {
                 if known.as_ref() != Some(error) {
-                    tracing::warn!("models left out: {error}");
+                    match error {
+                        // Nobody needs every agent.
+                        RelayError::AgentUnavailable { .. } => {
+                            tracing::info!("models left out: {error}");
+                        }
+                        _ => tracing::warn!("models left out: {error}"),
+                    }
                 }
                 failures.push(error.clone());
             }

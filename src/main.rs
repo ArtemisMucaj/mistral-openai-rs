@@ -14,6 +14,7 @@ use mistral_openai_rs::domain::RelayError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+const CLAUDE: &str = "claude";
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
 
 /// Serve the OpenAI API, answered by Mistral Vibe and Claude Code.
@@ -42,10 +43,6 @@ struct Options {
     /// Command that starts the Vibe agent
     #[arg(long, global = true, default_value = "vibe-acp")]
     agent: String,
-
-    /// Also offer Claude models, through the `claude` command or another one
-    #[arg(long, global = true, value_name = "COMMAND", num_args = 0..=1, require_equals = true, default_missing_value = "claude")]
-    claude: Option<String>,
 
     /// Where to keep the agents' settings, and Vibe's sign-in
     #[arg(long, global = true)]
@@ -99,7 +96,7 @@ async fn main() -> Result<()> {
     match options.action {
         Some(Action::Login { account }) => match account {
             Account::Vibe => login_to_vibe(&options.agent, &profile),
-            Account::Claude => login_to_claude(options.claude.as_deref().unwrap_or("claude")),
+            Account::Claude => login_to_claude(),
         },
         _ => {
             let api_key = options.api_key.filter(|key| !key.is_empty());
@@ -111,16 +108,13 @@ async fn main() -> Result<()> {
                 command: options.agent,
                 profile,
             });
+            let claude = ClaudeAgent::new(Settings {
+                command: CLAUDE.into(),
+                home: claude_home,
+                inventory: std::env::current_exe()?,
+            });
             // Vibe comes last: it takes any model name, or none.
-            let mut agents: Vec<Box<dyn Agent>> = vec![Box::new(vibe)];
-            if let Some(command) = options.claude {
-                let settings = Settings {
-                    command,
-                    home: claude_home,
-                    inventory: std::env::current_exe()?,
-                };
-                agents.insert(0, Box::new(ClaudeAgent::new(settings)));
-            }
+            let agents: Vec<Box<dyn Agent>> = vec![Box::new(claude), Box::new(vibe)];
             let relay = Relay::new(Arc::new(Agents::new(agents)), timeout);
             let address = SocketAddr::new(options.listen, options.port);
             serve(address, api_key, Arc::new(relay)).await
@@ -138,8 +132,8 @@ fn login_to_vibe(command: &str, profile: &Profile) -> Result<()> {
     sign_in(setup)
 }
 
-fn login_to_claude(command: &str) -> Result<()> {
-    let mut login = Command::new(command);
+fn login_to_claude() -> Result<()> {
+    let mut login = Command::new(CLAUDE);
     login
         .args(["auth", "login", "--claudeai"])
         .env_remove("ANTHROPIC_API_KEY");
@@ -163,11 +157,11 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
         .await
         .with_context(|| format!("could not listen on {address}"))?;
 
-    // Fails early when the agent is missing.
+    // Fails early when no agent is installed.
     match relay.models().await {
         Ok(models) => {
             let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-            tracing::info!(models = names.join(", "), "agent ready");
+            tracing::info!(models = names.join(", "), "ready");
         }
         // Requests get the same message until someone signs in.
         Err(error @ RelayError::SignedOut(_)) => tracing::warn!("{error}"),
