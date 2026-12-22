@@ -16,13 +16,19 @@ env:
 
 jobs:
   build:
+    # The gnu binaries need a glibc about as recent as the one they were built
+    # with, hence the older Ubuntu. The musl ones are static and run anywhere.
     strategy:
       matrix:
         include:
+        - target: x86_64-unknown-linux-gnu
+          runner: ubuntu-22.04
+        - target: aarch64-unknown-linux-gnu
+          runner: ubuntu-22.04-arm
         - target: x86_64-unknown-linux-musl
-          runner: ubuntu-latest
+          runner: ubuntu-22.04
         - target: aarch64-unknown-linux-musl
-          runner: ubuntu-24.04-arm
+          runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     env:
       TARGET: ${{ matrix.target }}
@@ -44,7 +50,7 @@ jobs:
       run: |
         binary="target/$TARGET/release/mistral-openai-rs"
         "$binary" --help > /dev/null
-        if readelf -l "$binary" | grep -q INTERP; then
+        if [[ "$TARGET" == *musl ]] && readelf -l "$binary" | grep -q INTERP; then
           echo "::error::the binary is not static"
           exit 1
         fi

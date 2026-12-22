@@ -15,9 +15,11 @@ mistral-openai-rs
 On Linux you can skip Rust and download a built binary instead of using `cargo install`:
 
 ```sh
-curl -L "https://github.com/ArtemisMucaj/mistral-openai-rs/releases/latest/download/mistral-openai-rs-$(uname -m)-unknown-linux-musl.tar.gz" \
+curl -L "https://github.com/ArtemisMucaj/mistral-openai-rs/releases/latest/download/mistral-openai-rs-$(uname -m)-unknown-linux-gnu.tar.gz" \
   | tar -xz -C ~/.local/bin
 ```
+
+On Alpine or an older distribution, replace `gnu` with `musl`.
 
 Then point any OpenAI client at `http://127.0.0.1:8787/v1`, with any API key:
 
