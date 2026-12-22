@@ -6,11 +6,12 @@ use tempfile::TempDir;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::frames::Frame;
-use super::inventory::{Functions, PREFIX, SERVER_NAME};
+use super::inventory::{PREFIX, SERVER_NAME};
 use super::process::{redact, Process};
 use super::reply::{usage, Reply};
 use crate::application::Turn;
 use crate::connector::clock::now;
+use crate::connector::mcp::Functions;
 use crate::domain::{Event, RelayError};
 
 pub const SIGN_IN: &str =
@@ -121,6 +122,7 @@ impl ClaudeTurn {
                     if event["event"]["type"] == "message_start" {
                         // A new attempt, so the last error did not end the run.
                         self.error_kind = None;
+                        self.reply.restart(&event["event"]["message"])?;
                     }
                     if let Some(event) = self.reply.absorb(&event["event"]) {
                         return Ok(event);

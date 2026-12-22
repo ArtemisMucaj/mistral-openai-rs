@@ -156,9 +156,9 @@ async fn check(relay: &Relay) -> Result<()> {
             let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
             tracing::info!(models = names.join(", "), "ready");
         }
-        // Requests get the same message until someone signs in.
-        Err(error @ RelayError::SignedOut(_)) => tracing::warn!("{error}"),
-        Err(error) => return Err(error.into()),
+        Err(error @ RelayError::AgentUnavailable { .. }) => return Err(error.into()),
+        // This can pass. Until then, requests get the same message.
+        Err(error) => tracing::warn!("{error}"),
     }
     Ok(())
 }

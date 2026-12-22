@@ -32,6 +32,8 @@ const FIXED_VARIABLES: &[(&str, &str)] = &[
     // Lists every tool up front.
     ("ENABLE_TOOL_SEARCH", "false"),
     ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", MAX_OUTPUT_TOKENS),
+    // Descriptions of functions are cut at 2048 characters otherwise.
+    ("CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "1000000"),
 ];
 
 /// The folders the CLI works in.
@@ -63,7 +65,7 @@ impl Home {
         command
             .envs(FIXED_VARIABLES.iter().copied())
             .current_dir(self.workspace()?);
-        if std::env::var_os(TOKEN).is_some() {
+        if std::env::var_os(TOKEN).is_some_and(|token| !token.is_empty()) {
             // With a token there is no sign-in to find, so nothing is shared
             // with the user's own settings.
             command.env("CLAUDE_CONFIG_DIR", scratch.join("config"));

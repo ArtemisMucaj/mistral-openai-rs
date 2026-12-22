@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::inventory::{Functions, PREFIX};
+use super::inventory::PREFIX;
 use super::THOUGHT_FORMAT;
-use crate::domain::{Event, FinishReason, Thought, ThoughtBody, ToolCall, Usage};
+use crate::connector::mcp::Functions;
+use crate::domain::{Event, FinishReason, RelayError, Thought, ThoughtBody, ToolCall, Usage};
 
 enum Block {
     Thinking {
@@ -30,6 +31,8 @@ pub struct Reply {
     usage: Value,
     /// Whether anything reached the caller.
     started: bool,
+    /// Whether any of that was text.
+    spoke: bool,
 }
 
 impl Reply {
@@ -41,16 +44,13 @@ impl Reply {
             stop_reason: None,
             usage: Value::Null,
             started: false,
+            spoke: false,
         }
     }
 
     pub fn absorb(&mut self, event: &Value) -> Option<Event> {
         let index = event["index"].as_u64().unwrap_or(0);
         let out = match event["type"].as_str()? {
-            "message_start" => {
-                self.restart(&event["message"]["usage"]);
-                None
-            }
             "message_delta" => self.stop(event),
             "content_block_start" => self.open(index, &event["content_block"]),
             "content_block_delta" => self.extend(index, &event["delta"]),
@@ -58,6 +58,7 @@ impl Reply {
             _ => None,
         };
         self.started |= out.is_some();
+        self.spoke |= matches!(out, Some(Event::Text(_)));
         out
     }
 
@@ -71,42 +72,43 @@ impl Reply {
 
     /// The last event, or `None` if the model said nothing.
     pub fn finish(&mut self, usage: Option<Usage>) -> Option<Event> {
-        let reason = match self.stop_reason.as_deref() {
-            _ if !self.calls.is_empty() => {
-                return Some(Event::ToolCalls {
-                    calls: std::mem::take(&mut self.calls),
-                    usage,
-                })
-            }
-            Some("refusal") => FinishReason::Refusal,
-            _ if !self.started => return None,
-            _ => FinishReason::Stop,
-        };
-        Some(Event::Finished { reason, usage })
+        if !self.calls.is_empty() {
+            let calls = std::mem::take(&mut self.calls);
+            return Some(Event::ToolCalls { calls, usage });
+        }
+        let reason = FinishReason::Stop;
+        self.started.then_some(Event::Finished { reason, usage })
     }
 
     /// The CLI asks again by itself when an answer breaks off, so what is left
-    /// of the last attempt must go.
-    fn restart(&mut self, usage: &Value) {
+    /// of the last attempt must go. Fails if the caller already has its text,
+    /// which the new attempt would repeat.
+    pub fn restart(&mut self, message: &Value) -> Result<(), RelayError> {
+        if self.spoke {
+            return Err(RelayError::Agent("Claude's answer broke off".into()));
+        }
         self.blocks.clear();
         self.calls.clear();
         self.stop_reason = None;
-        self.usage = usage.clone();
+        self.usage = message["usage"].clone();
+        Ok(())
     }
 
-    /// An answer that is too long ends here, without its calls. The CLI would
-    /// ask again, use up more of the plan, and then report an error.
+    /// An answer that is too long or refused ends here, without its calls. The
+    /// CLI would ask again, use up more of the plan, and then report an error.
     fn stop(&mut self, event: &Value) -> Option<Event> {
         let reason = event["delta"]["stop_reason"].as_str()?;
         self.stop_reason = Some(reason.to_owned());
-        if !matches!(reason, "max_tokens" | "model_context_window_exceeded") {
-            return None;
-        }
+        let reason = match reason {
+            "max_tokens" | "model_context_window_exceeded" => FinishReason::Length,
+            "refusal" => FinishReason::Refusal,
+            _ => return None,
+        };
         if let Some(output) = event["usage"].get("output_tokens") {
             self.usage["output_tokens"] = output.clone();
         }
         Some(Event::Finished {
-            reason: FinishReason::Length,
+            reason,
             usage: usage(&self.usage),
         })
     }
@@ -182,10 +184,11 @@ impl Reply {
     /// The CLI may add helpers of its own. Those get a name that no function
     /// has, so that the caller answers "not found" and the model moves on.
     fn original_name(&self, name: &str) -> String {
-        if let Some(original) = self.functions.original_name(name) {
+        let alias = name.strip_prefix(PREFIX);
+        if let Some(original) = alias.and_then(|alias| self.functions.original_name(alias)) {
             return original.to_owned();
         }
-        let bare = name.strip_prefix(PREFIX).unwrap_or(name);
+        let bare = alias.unwrap_or(name);
         let short: String = bare.chars().take(36).collect();
         format!("{short}_not_offered")
     }

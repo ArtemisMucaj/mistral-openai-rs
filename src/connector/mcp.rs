@@ -9,8 +9,52 @@ use crate::domain::Tool;
 const METHOD_NOT_FOUND: i64 = -32601;
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The caller's functions. Each has an alias, because agents do not take every
+/// name that callers may use.
+pub struct Functions(Vec<(String, Tool)>);
+
+impl Functions {
+    /// `alias` makes a name that the agent takes. It need not be unique.
+    pub fn new(tools: Vec<Tool>, alias: impl Fn(&str) -> String) -> Self {
+        let mut taken = HashSet::new();
+        let named = |tool: Tool| (unique(alias(&tool.name), &mut taken), tool);
+        Self(tools.into_iter().map(named).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Tool)> {
+        self.0.iter().map(|(alias, tool)| (alias.as_str(), tool))
+    }
+
+    pub fn alias(&self, name: &str) -> Option<&str> {
+        let (alias, _) = self.iter().find(|(_, tool)| tool.name == name)?;
+        Some(alias)
+    }
+
+    pub fn original_name(&self, alias: &str) -> Option<&str> {
+        let (_, tool) = self.iter().find(|(candidate, _)| *candidate == alias)?;
+        Some(&tool.name)
+    }
+
+    /// The functions as MCP lists them.
+    pub fn definitions(&self) -> Value {
+        self.iter()
+            .map(|(alias, tool)| {
+                json!({
+                    "name": alias,
+                    "description": tool.description,
+                    "inputSchema": tool.parameters,
+                })
+            })
+            .collect()
+    }
+}
+
 /// `name`, with a number added if it is taken already.
-pub fn unique(name: String, taken: &mut HashSet<String>) -> String {
+fn unique(name: String, taken: &mut HashSet<String>) -> String {
     let mut unique = name.clone();
     let mut suffix = 2;
     while !taken.insert(unique.clone()) {
@@ -18,15 +62,6 @@ pub fn unique(name: String, taken: &mut HashSet<String>) -> String {
         suffix += 1;
     }
     unique
-}
-
-/// How MCP lists a function, under the name the agent is to use.
-pub fn definition(name: &str, tool: &Tool) -> Value {
-    json!({
-        "name": name,
-        "description": tool.description,
-        "inputSchema": tool.parameters,
-    })
 }
 
 /// The reply to a request, or `None` for a notification.

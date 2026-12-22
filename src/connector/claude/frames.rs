@@ -3,8 +3,9 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::inventory::Functions;
+use super::inventory::model_name;
 use super::THOUGHT_FORMAT;
+use crate::connector::mcp::Functions;
 use crate::domain::{Conversation, Message, RelayError, Role, Thought, ThoughtBody, ToolCall};
 
 /// Borrows its content, which may hold large images.
@@ -166,7 +167,7 @@ fn tool_use(call: &ToolCall, functions: &Functions) -> Value {
     json!({
         "type": "tool_use",
         "id": call_id(&call.id),
-        "name": functions.model_name(&call.name),
+        "name": model_name(functions, &call.name),
         "input": input,
     })
 }
@@ -186,7 +187,10 @@ mod tests {
     use super::*;
 
     fn rendered(messages: Vec<Message>) -> Result<Vec<Frame>, RelayError> {
-        render(&conversation(messages), &Functions::new(Vec::new()))
+        render(
+            &conversation(messages),
+            &crate::connector::claude::inventory::functions(Vec::new()),
+        )
     }
 
     fn conversation(messages: Vec<Message>) -> Conversation {

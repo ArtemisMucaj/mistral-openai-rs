@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 
 use crate::domain::RelayError;
 
@@ -41,14 +41,24 @@ enum Waiter {
     Session(mpsc::UnboundedSender<Incoming>),
 }
 
-#[derive(Default)]
 struct Routes {
     closed: bool,
+    /// When the agent last sent anything.
+    heard: Instant,
     waiters: HashMap<u64, Waiter>,
     sessions: HashMap<String, mpsc::UnboundedSender<Incoming>>,
 }
 
 impl Routes {
+    fn new() -> Self {
+        Self {
+            closed: false,
+            heard: Instant::now(),
+            waiters: HashMap::new(),
+            sessions: HashMap::new(),
+        }
+    }
+
     /// Dropping the senders wakes every caller and session with "exited".
     fn close(&mut self) {
         self.closed = true;
@@ -71,7 +81,7 @@ impl Connection {
         writer: impl AsyncWrite + Send + Unpin + 'static,
     ) -> Self {
         let (outgoing, queue) = mpsc::unbounded_channel();
-        let routes = Arc::new(Mutex::new(Routes::default()));
+        let routes = Arc::new(Mutex::new(Routes::new()));
         tokio::spawn(write_lines(writer, queue));
         tokio::spawn(read_lines(
             reader,
@@ -105,11 +115,11 @@ impl Connection {
         }
     }
 
-    /// Close the connection, so that the agent is started again, unless that
-    /// would end a session that may still work.
+    /// Close the connection if the agent sent nothing at all, so that it is
+    /// started again. Otherwise its other sessions may still work.
     fn give_up(&self) {
         let mut routes = lock(&self.routes);
-        if routes.sessions.is_empty() {
+        if routes.heard.elapsed() >= ANSWER_LIMIT {
             routes.close();
         }
     }
@@ -231,7 +241,10 @@ async fn read_lines(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => match serde_json::from_str::<Value>(&line) {
-                Ok(message) => dispatch(message, &routes, &outgoing),
+                Ok(message) => {
+                    lock(&routes).heard = Instant::now();
+                    dispatch(message, &routes, &outgoing);
+                }
                 Err(error) => tracing::warn!(%error, "ignored a line that is not JSON"),
             },
             Ok(None) => break,

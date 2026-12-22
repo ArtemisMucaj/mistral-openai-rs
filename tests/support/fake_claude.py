@@ -83,21 +83,25 @@ def call(index, name):
     ])
 
 
-def run_out_of_tokens(tools):
+def stop_early(reason, tools):
     """The real CLI asks again by itself, and reports an error in the end."""
-    for _ in range(4):
+    for _ in range(2):
         start_message()
         block(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "cut"}])
         if tools:
             call(1, tools[0])
-        stop_message("max_tokens")
-    return fail("max_output_tokens", "Claude's response exceeded the output token maximum")
+        stop_message(reason)
+    return fail("unknown", f"API Error: {reason}")
 
 
 def answer(messages, tools):
-    if "max_tokens" in SCENARIO:
-        return run_out_of_tokens(tools)
+    for reason in ("max_tokens", "refusal"):
+        if reason in SCENARIO:
+            return stop_early(reason, tools)
     start_message()
+    if "repeats" in SCENARIO:
+        block(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "echo"}])
+        start_message()
     content = messages[-1]["content"]
     results = [part for part in content if part["type"] == "tool_result"]
     index = 0
@@ -130,7 +134,7 @@ def answer(messages, tools):
             {"type": "text_delta", "text": text[:6]},
             {"type": "text_delta", "text": text[6:]},
         ])
-    stop_message("refusal" if "refusal" in SCENARIO else "end_turn")
+    stop_message("end_turn")
     result(result=text)
     return 0
 

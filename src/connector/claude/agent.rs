@@ -11,11 +11,12 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
 
 use super::frames::{self, Frame};
-use super::inventory::{Functions, SERVER_NAME};
+use super::inventory::{self, SERVER_NAME};
 use super::process::{redact, Home, Process};
 use super::turn::{ClaudeTurn, Failure, SIGN_IN};
 use crate::application::{Agent, Turn};
 use crate::connector::command::{unavailable, unwritable};
+use crate::connector::mcp::Functions;
 use crate::domain::{Conversation, Model, RelayError};
 
 /// Names that follow the latest model of each family.
@@ -106,7 +107,7 @@ impl ClaudeAgent {
             .args(["--permission-mode", "dontAsk", "--max-turns", "1"])
             .arg("--no-session-persistence");
         if !request.functions.is_empty() {
-            let list = request.functions.describe();
+            let list = request.functions.definitions();
             std::fs::write(file("tools.json"), list.to_string())?;
             let servers = json!({ "mcpServers": { SERVER_NAME: {
                 "type": "stdio",
@@ -189,7 +190,7 @@ impl ClaudeAgent {
 #[async_trait]
 impl Agent for ClaudeAgent {
     async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
-        let functions = Arc::new(Functions::new(conversation.offered_tools()?));
+        let functions = Arc::new(inventory::functions(conversation.offered_tools()?));
         let mut frames = frames::render(conversation, &functions)?;
         let mut request = Request {
             show_thinking: self.show_thinking.load(Ordering::Relaxed),

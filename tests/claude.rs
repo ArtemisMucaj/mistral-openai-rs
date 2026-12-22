@@ -45,6 +45,8 @@ async fn answers_with_text_and_usage() {
     assert!(has_pair(log, "--model", "haiku"));
     assert!(has_pair(log, "--effort", "low"));
     assert!(has_pair(log, "--tools", ""));
+    // Or the CLI cuts them at 2048 characters.
+    assert!(log["env"]["CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH"].is_string());
     assert!(log["env"]["CARGO_MANIFEST_DIR"].is_null());
     let runs = claude.folder.path().join("home/run");
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 0);
@@ -176,24 +178,17 @@ async fn retries_without_what_the_cli_refuses() {
 }
 
 #[tokio::test]
-async fn reports_how_an_answer_ended() {
+async fn an_answer_that_stops_early_is_not_asked_for_again() {
     for (scenario, reason) in [("max_tokens", "length"), ("refusal", "content_filter")] {
         let claude = fake_claude::serve(scenario).await;
-        let (_, answer) = claude.server.chat(ask(vec![user("hi")])).await;
-        assert_eq!(answer["choices"][0]["finish_reason"], reason, "{answer}");
+        let (_, answer) = claude.server.chat(ask_with_tool(vec![user("hi")])).await;
+        let choice = &answer["choices"][0];
+        assert_eq!(choice["finish_reason"], reason, "{answer}");
+        assert_eq!(choice["message"]["content"], "cut");
+        assert!(choice["message"]["tool_calls"].is_null(), "{answer}");
+        assert_eq!(answer["usage"]["prompt_tokens"], 18);
+        assert_eq!(answer["usage"]["completion_tokens"], 4);
     }
-}
-
-#[tokio::test]
-async fn an_answer_that_is_too_long_is_cut_once() {
-    let claude = fake_claude::serve("max_tokens").await;
-    let (_, answer) = claude.server.chat(ask_with_tool(vec![user("hi")])).await;
-    let choice = &answer["choices"][0];
-    assert_eq!(choice["finish_reason"], "length", "{answer}");
-    assert_eq!(choice["message"]["content"], "cut");
-    assert!(choice["message"]["tool_calls"].is_null(), "{answer}");
-    assert_eq!(answer["usage"]["prompt_tokens"], 18);
-    assert_eq!(answer["usage"]["completion_tokens"], 4);
 }
 
 #[tokio::test]
@@ -260,6 +255,7 @@ async fn explains_failures() {
         ("crash", 502, "boom: bad token [redacted]"),
         ("own_tools", 502, "its own tool Bash"),
         ("no_server", 502, "could not load the caller's functions"),
+        ("repeats", 502, "broke off"),
         ("silent", 502, "without a reply"),
     ] {
         let claude = fake_claude::serve(scenario).await;

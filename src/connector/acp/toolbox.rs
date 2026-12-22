@@ -5,7 +5,7 @@
 //! once the caller has produced the result. So by the time a call arrives here
 //! its result is already known.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::connector::mcp;
+use crate::connector::mcp::{self, Functions};
 use crate::domain::{RelayError, Tool};
 
 /// Name of the MCP server in the agent's session.
@@ -32,37 +32,30 @@ struct Approved {
     result: String,
 }
 
-/// The functions of one turn. Each has an alias, because the agent calls it as
-/// a TypeScript function while the caller may use names such as `get-weather`.
+/// The functions of one turn. The agent calls them as TypeScript functions,
+/// while the caller may use names such as `get-weather`.
 pub struct Toolbox {
-    tools: Vec<(String, Tool)>,
+    functions: Functions,
     approved: Mutex<Vec<Approved>>,
 }
 
 impl Toolbox {
     pub fn new(tools: Vec<Tool>) -> Self {
-        let mut taken = HashSet::new();
-        let tools = tools
-            .into_iter()
-            .map(|tool| (mcp::unique(alias(&tool.name), &mut taken), tool))
-            .collect();
         Self {
-            tools,
+            functions: Functions::new(tools, alias),
             approved: Mutex::new(Vec::new()),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty()
+        self.functions.is_empty()
     }
 
-    /// The caller's name for a function the agent calls `mcp_host.<alias>`.
-    pub fn original_name(&self, agent_name: &str) -> Option<(&str, &str)> {
+    /// The alias and the caller's name of what the agent calls
+    /// `mcp_host.<alias>`.
+    pub fn original_name<'a>(&'a self, agent_name: &'a str) -> Option<(&'a str, &'a str)> {
         let alias = agent_name.strip_prefix(FUNCTION_GROUP)?.strip_prefix('.')?;
-        self.tools
-            .iter()
-            .find(|(candidate, _)| candidate == alias)
-            .map(|(alias, tool)| (alias.as_str(), tool.name.as_str()))
+        Some((alias, self.functions.original_name(alias)?))
     }
 
     /// Record the result of a call the agent is about to be allowed to make.
@@ -77,7 +70,7 @@ impl Toolbox {
     /// Describe the functions, which spares the model a search for them.
     pub fn describe(&self) -> String {
         let mut text = String::from("<functions>\n");
-        for (alias, tool) in &self.tools {
+        for (alias, tool) in self.functions.iter() {
             // Writing to a `String` cannot fail.
             let _ = writeln!(
                 text,
@@ -98,13 +91,6 @@ impl Toolbox {
             .position(|entry| entry.alias == alias && &entry.arguments == arguments)
             .or_else(|| approved.iter().position(|entry| entry.alias == alias))?;
         Some(approved.remove(index).result)
-    }
-
-    fn definitions(&self) -> Value {
-        self.tools
-            .iter()
-            .map(|(alias, tool)| mcp::definition(alias, tool))
-            .collect()
     }
 
     fn lock(&self) -> MutexGuard<'_, Vec<Approved>> {
@@ -198,7 +184,12 @@ async fn answer(
             .take_result(alias, &params["arguments"])
             .ok_or("this call was not approved")
     };
-    match mcp::reply(SERVER_NAME, &request, || toolbox.definitions(), call) {
+    match mcp::reply(
+        SERVER_NAME,
+        &request,
+        || toolbox.functions.definitions(),
+        call,
+    ) {
         Some(reply) => Json(reply).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     }
@@ -221,11 +212,7 @@ mod tests {
     #[test]
     fn aliases_are_identifiers_and_unique() {
         let toolbox = Toolbox::new(vec![tool("get-weather"), tool("get_weather"), tool("2nd")]);
-        let aliases: Vec<_> = toolbox
-            .tools
-            .iter()
-            .map(|(alias, _)| alias.as_str())
-            .collect();
+        let aliases: Vec<_> = toolbox.functions.iter().map(|(alias, _)| alias).collect();
         assert_eq!(aliases, ["get_weather", "get_weather_2", "f_2nd"]);
         assert_eq!(
             toolbox.original_name("mcp_host.get_weather"),
