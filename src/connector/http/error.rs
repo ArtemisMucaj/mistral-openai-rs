@@ -29,6 +29,17 @@ impl ApiError {
         Self::new(StatusCode::FORBIDDEN, "invalid_request_error", message)
     }
 
+    pub fn wrong_key() -> Self {
+        Self {
+            code: Some("invalid_api_key"),
+            ..Self::new(
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "missing or wrong API key",
+            )
+        }
+    }
+
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "invalid_request_error", message)
     }
