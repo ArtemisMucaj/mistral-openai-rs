@@ -84,19 +84,31 @@ pub fn render(
             .content
             .sort_by_key(|block| block["type"] != "tool_result");
     }
-    match frames.last() {
-        None => Err(RelayError::InvalidRequest(
-            "messages has nothing to answer".into(),
-        )),
-        Some(last) if last.assistant => {
-            frames.push(Frame {
-                assistant: false,
-                content: vec![text("Continue.")],
-            });
-            Ok(frames)
+    let missing = match frames.last() {
+        Some(last) if last.assistant => "Continue.",
+        Some(_) => return Ok(frames),
+        // The CLI only answers a user's message.
+        None if has_instructions(conversation) => {
+            "Write the reply that your instructions ask for, and nothing else."
         }
-        Some(_) => Ok(frames),
-    }
+        None => {
+            return Err(RelayError::InvalidRequest(
+                "messages has nothing to answer".into(),
+            ))
+        }
+    };
+    frames.push(Frame {
+        assistant: false,
+        content: vec![text(missing)],
+    });
+    Ok(frames)
+}
+
+fn has_instructions(conversation: &Conversation) -> bool {
+    conversation
+        .messages
+        .iter()
+        .any(|message| message.role == Role::System && !message.text.trim().is_empty())
 }
 
 /// Returns whether there were any.
@@ -250,6 +262,18 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(frames[2].content[0]["text"], "Continue.");
-        assert!(rendered(vec![Message::new(Role::System, "x")]).is_err());
+    }
+
+    #[test]
+    fn answers_instructions_alone_but_not_nothing() {
+        let frames = rendered(vec![Message::new(Role::System, "Say hello.")]).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert!(!frames[0].assistant);
+        assert_eq!(
+            frames[0].content[0]["text"],
+            "Write the reply that your instructions ask for, and nothing else."
+        );
+        assert!(rendered(vec![Message::new(Role::System, " ")]).is_err());
+        assert!(rendered(Vec::new()).is_err());
     }
 }
