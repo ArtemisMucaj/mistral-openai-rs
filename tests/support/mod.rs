@@ -19,10 +19,18 @@ pub struct Server {
 }
 
 pub async fn serve(launcher: impl Launcher + 'static, tool_timeout: Duration) -> Server {
+    serve_with_key(launcher, tool_timeout, None).await
+}
+
+pub async fn serve_with_key(
+    launcher: impl Launcher + 'static,
+    tool_timeout: Duration,
+    api_key: Option<&str>,
+) -> Server {
     let relay = Arc::new(Relay::new(Arc::new(AcpAgent::new(launcher)), tool_timeout));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let router = http::router(Arc::clone(&relay));
+    let router = http::router(Arc::clone(&relay), api_key.map(str::to_owned));
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Server {
         relay,

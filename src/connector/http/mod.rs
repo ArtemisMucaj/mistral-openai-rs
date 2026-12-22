@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, Uri};
-use axum::middleware::{from_fn, Next};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -28,19 +28,40 @@ struct Api {
     history: Arc<History>,
 }
 
-pub fn router(relay: Arc<Relay>) -> Router {
+/// With an API key, answers whoever sends it. Without one, answers localhost.
+pub fn router(relay: Arc<Relay>, api_key: Option<String>) -> Router {
     let api = Api {
         relay,
         history: Arc::default(),
     };
-    Router::new()
+    let routes = Router::new()
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat::handle))
         .route("/v1/responses", post(responses::handle))
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(from_fn(only_local))
-        .with_state(api)
+        .with_state(api);
+    match api_key {
+        Some(key) => routes.layer(from_fn_with_state(Arc::<str>::from(key), only_with_key)),
+        None => routes.layer(from_fn(only_local)),
+    }
+}
+
+async fn only_with_key(
+    State(key): State<Arc<str>>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Response {
+    let sent = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
+    match sent {
+        Some((_, sent)) if sent.trim() == &*key => next.run(request).await,
+        _ => ApiError::wrong_key().into_response(),
+    }
 }
 
 /// Refuse requests addressed to another host name. Without this, a web page

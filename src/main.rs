@@ -1,3 +1,4 @@
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -8,21 +9,30 @@ use clap::{Parser, Subcommand};
 use mistral_openai_rs::application::Relay;
 use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
 use mistral_openai_rs::connector::http;
+use mistral_openai_rs::domain::RelayError;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 const EXPIRY_CHECK: Duration = Duration::from_secs(30);
 
-/// Serve the OpenAI API on localhost, answered by Mistral Vibe.
+/// Serve the OpenAI API, answered by Mistral Vibe.
 #[derive(Parser)]
 #[command(version)]
 struct Options {
     #[command(subcommand)]
     action: Option<Action>,
 
-    /// Port to listen on, always on 127.0.0.1
+    /// Port to listen on
     #[arg(long, default_value_t = 8787)]
     port: u16,
+
+    /// Address to listen on. Any but a loopback one needs an API key
+    #[arg(long, default_value_t = IpAddr::from(Ipv4Addr::LOCALHOST))]
+    listen: IpAddr,
+
+    /// Key that clients must send. Without one, only localhost is answered
+    #[arg(long, env = "API_KEY", hide_env_values = true)]
+    api_key: Option<String>,
 
     /// Seconds to wait for the results of tool calls
     #[arg(long, default_value_t = 1800)]
@@ -63,8 +73,20 @@ async fn main() -> Result<()> {
     match options.action {
         Some(Action::Login) => login(&options.agent, &profile),
         None => {
+            let api_key = options.api_key.filter(|key| !key.is_empty());
+            if api_key.is_none() && !options.listen.is_loopback() {
+                bail!("listening on {} needs an API key", options.listen);
+            }
             let timeout = Duration::from_secs(options.tool_timeout);
-            serve(options.port, timeout, options.agent, profile).await
+            let relay = Relay::new(
+                Arc::new(AcpAgent::new(ProcessLauncher {
+                    command: options.agent,
+                    profile,
+                })),
+                timeout,
+            );
+            let address = SocketAddr::new(options.listen, options.port);
+            serve(address, api_key, Arc::new(relay)).await
         }
     }
 }
@@ -75,6 +97,7 @@ fn login(command: &str, profile: &Profile) -> Result<()> {
         .arg("--setup")
         .env("VIBE_HOME", &profile.home)
         .env_remove("MISTRAL_API_KEY")
+        .env_remove("API_KEY")
         .status()
         .with_context(|| format!("could not start `{command}`: is Mistral Vibe installed?"))?;
     if !status.success() {
@@ -83,17 +106,21 @@ fn login(command: &str, profile: &Profile) -> Result<()> {
     Ok(())
 }
 
-async fn serve(port: u16, timeout: Duration, command: String, profile: Profile) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port))
+async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) -> Result<()> {
+    let listener = TcpListener::bind(address)
         .await
-        .with_context(|| format!("could not listen on port {port}"))?;
-    let agent = AcpAgent::new(ProcessLauncher { command, profile });
-    let relay = Arc::new(Relay::new(Arc::new(agent), timeout));
+        .with_context(|| format!("could not listen on {address}"))?;
 
-    // Fails early when the agent is missing or nobody is signed in.
-    let models = relay.models().await?;
-    let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-    tracing::info!(models = names.join(", "), "agent ready");
+    // Fails early when the agent is missing.
+    match relay.models().await {
+        Ok(models) => {
+            let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+            tracing::info!(models = names.join(", "), "agent ready");
+        }
+        // Requests get the same message until someone signs in.
+        Err(error @ RelayError::SignedOut) => tracing::warn!("{error}"),
+        Err(error) => return Err(error.into()),
+    }
     tracing::info!("listening on http://{}/v1", listener.local_addr()?);
 
     let expiry = Arc::clone(&relay);
@@ -107,8 +134,24 @@ async fn serve(port: u16, timeout: Duration, command: String, profile: Profile) 
 
     // Ends open streams too, instead of waiting for them.
     tokio::select! {
-        served = axum::serve(listener, http::router(relay)) => served?,
-        stopped = tokio::signal::ctrl_c() => stopped?,
+        served = axum::serve(listener, http::router(relay, api_key)) => served?,
+        stopped = stop_requested() => stopped?,
     }
     Ok(())
+}
+
+/// Ctrl-C, or the signal that service managers and containers send.
+#[cfg(unix)]
+async fn stop_requested() -> std::io::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        stopped = tokio::signal::ctrl_c() => stopped,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn stop_requested() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
 }

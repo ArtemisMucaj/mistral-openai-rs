@@ -32,6 +32,13 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 Leave `model` out to use your account's default, or pick one from `/v1/models`.
 See `--help` for the port and other options.
 
+It only answers this machine. To reach it from others, set a key that clients
+must then send:
+
+```sh
+API_KEY=something-long mistral-openai-rs --listen 0.0.0.0
+```
+
 ## How it works
 
 It keeps one `vibe-acp` process running, with its own settings, separate from

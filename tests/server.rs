@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use support::fake_agent::{FakeAgent, Log, OPENING};
-use support::{function, serve, user, with_results, Server};
+use support::{function, serve, serve_with_key, user, with_results, Server};
 
 const LONG: Duration = Duration::from_secs(60);
 
@@ -258,4 +258,25 @@ async fn lists_models_to_local_callers_only() {
     assert_eq!(body["data"][0]["id"], "large");
     let rebound = request().header("host", "evil.example").send().await;
     assert_eq!(rebound.unwrap().status(), 403);
+}
+
+#[tokio::test]
+async fn answers_other_hosts_that_send_the_key() {
+    let agent = FakeAgent {
+        log: Arc::default(),
+        signed_in: true,
+    };
+    let server = serve_with_key(agent, LONG, Some("secret")).await;
+    let request = || {
+        let request = server.client.get(format!("{}/models", server.url));
+        request.header("host", "router.example:8787")
+    };
+    let accepted = request().bearer_auth("secret").send().await.unwrap();
+    assert_eq!(accepted.status(), 200);
+
+    let wrong = request().bearer_auth("guess").send().await.unwrap();
+    assert_eq!(wrong.status(), 401);
+    let body: Value = wrong.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "invalid_api_key");
+    assert_eq!(request().send().await.unwrap().status(), 401);
 }
