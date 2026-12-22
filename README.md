@@ -1,8 +1,7 @@
 # mistral-openai-rs
 
-Runs an OpenAI-compatible API on localhost, answered by
-[Mistral Vibe](https://github.com/mistralai/mistral-vibe) through your Mistral
-account. Tool calling works.
+Runs an OpenAI-compatible API on localhost, answered by Mistral Vibe through
+your Mistral account. Tool calling works.
 
 ## Run
 
