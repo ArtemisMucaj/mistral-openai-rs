@@ -4,8 +4,16 @@
 use std::fmt::Write;
 
 use crate::domain::{
-    AnswerFormat, Conversation, Message, Prompt, RelayError, Role, Tool, ToolChoice,
+    AnswerFormat, Conversation, Image, Message, RelayError, Role, Tool, ToolChoice,
 };
+
+/// A conversation rendered as one message.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<Image>,
+    pub tools: Vec<Tool>,
+}
 
 pub fn render(conversation: &Conversation) -> Result<Prompt, RelayError> {
     let (system, history): (Vec<&Message>, Vec<&Message>) = conversation
@@ -40,8 +48,6 @@ pub fn render(conversation: &Conversation) -> Result<Prompt, RelayError> {
     }
 
     Ok(Prompt {
-        model: conversation.model.clone(),
-        effort: conversation.effort.clone(),
         text: sections.join("\n\n"),
         images: history
             .iter()

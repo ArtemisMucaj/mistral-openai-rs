@@ -2,16 +2,19 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 
-use crate::domain::{Event, Model, Prompt, RelayError};
+use crate::domain::{Conversation, Event, Model, RelayError};
 
 /// Results of tool calls, keyed by call id.
 pub type ToolResults = HashMap<String, String>;
 
-/// Something that can answer prompts.
+/// Something that can answer conversations.
 #[async_trait]
 pub trait Agent: Send + Sync {
-    async fn start(&self, prompt: Prompt) -> Result<Box<dyn Turn>, RelayError>;
+    /// Answer the last message of a conversation.
+    async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError>;
     async fn models(&self) -> Result<Vec<Model>, RelayError>;
+    /// Whether this agent answers for a model, judging by its name alone.
+    fn serves(&self, model: &str) -> bool;
 }
 
 /// One answer in progress. Dropping it cancels the work behind it.

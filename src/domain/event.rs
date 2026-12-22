@@ -30,4 +30,6 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub id: String,
+    /// Who makes the model.
+    pub owner: &'static str,
 }
