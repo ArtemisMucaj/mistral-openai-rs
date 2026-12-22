@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use super::inventory::PREFIX;
-use crate::domain::{Event, FinishReason, Thought, Tool, ToolCall, Usage};
+use super::THOUGHT_FORMAT;
+use crate::domain::{Event, FinishReason, Thought, ThoughtBody, Tool, ToolCall, Usage};
 
 enum Block {
     Thinking {
@@ -25,7 +26,7 @@ pub struct Reply {
     calls: Vec<ToolCall>,
     stop_reason: Option<String>,
     /// Whether anything reached the caller.
-    pub started: bool,
+    started: bool,
 }
 
 impl Reply {
@@ -87,7 +88,7 @@ impl Reply {
                 signature: String::new(),
             },
             "redacted_thinking" => {
-                return Some(Event::Thought(Thought::Encrypted(field("data"))));
+                return Some(thought(ThoughtBody::Encrypted(field("data"))));
             }
             "tool_use" => Block::Call {
                 id: field("id"),
@@ -124,7 +125,7 @@ impl Reply {
         match self.blocks.remove(&index)? {
             Block::Thinking { signature, .. } if signature.is_empty() => None,
             Block::Thinking { text, signature } => {
-                Some(Event::Thought(Thought::Signed { text, signature }))
+                Some(thought(ThoughtBody::Signed { text, signature }))
             }
             Block::Call {
                 id,
@@ -158,6 +159,13 @@ impl Reply {
             format!("{short}_not_offered")
         }
     }
+}
+
+fn thought(body: ThoughtBody) -> Event {
+    Event::Thought(Thought {
+        format: THOUGHT_FORMAT.into(),
+        body,
+    })
 }
 
 fn some_text(text: &str) -> Option<String> {

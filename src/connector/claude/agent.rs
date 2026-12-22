@@ -13,6 +13,7 @@ use super::inventory::{self, SERVER_NAME};
 use super::process::{Home, Process};
 use super::turn::{ClaudeTurn, Failure, SIGN_IN};
 use crate::application::{Agent, Turn};
+use crate::connector::command::unavailable;
 use crate::domain::{Conversation, Model, RelayError, Tool};
 
 /// Names that follow the latest model of each family.
@@ -40,7 +41,8 @@ pub struct Settings {
 }
 
 pub struct ClaudeAgent {
-    settings: Settings,
+    command: String,
+    inventory: PathBuf,
     home: Home,
     runs: Arc<Semaphore>,
     checked: Mutex<Option<Instant>>,
@@ -50,7 +52,8 @@ pub struct ClaudeAgent {
 
 struct Request<'a> {
     model: &'a str,
-    effort: Option<&'static str>,
+    effort: Option<&'a str>,
+    show_thinking: bool,
     system: String,
     tools: Vec<Tool>,
 }
@@ -58,8 +61,9 @@ struct Request<'a> {
 impl ClaudeAgent {
     pub fn new(settings: Settings) -> Self {
         Self {
-            home: Home::new(settings.home.clone()),
-            settings,
+            command: settings.command,
+            inventory: settings.inventory,
+            home: Home::new(settings.home),
             runs: Arc::new(Semaphore::new(MAX_RUNS)),
             checked: Mutex::new(None),
             show_thinking: AtomicBool::new(true),
@@ -67,10 +71,7 @@ impl ClaudeAgent {
     }
 
     fn unavailable(&self, error: &std::io::Error) -> RelayError {
-        RelayError::AgentUnavailable {
-            command: self.settings.command.clone(),
-            reason: error.to_string(),
-        }
+        unavailable(&self.command, error)
     }
 
     async fn run(&self, request: &Request<'_>, frames: &[Frame]) -> Result<ClaudeTurn, Failure> {
@@ -90,7 +91,7 @@ impl ClaudeAgent {
         let scratch = self.home.scratch()?;
         let file = |name: &str| scratch.path().join(name);
         std::fs::write(file("system.md"), &request.system)?;
-        let mut command = self.home.command(&self.settings.command, scratch.path())?;
+        let mut command = self.home.command(&self.command, scratch.path())?;
         command
             .args(["-p", "--verbose", "--include-partial-messages"])
             .args(["--input-format", "stream-json"])
@@ -107,7 +108,7 @@ impl ClaudeAgent {
             std::fs::write(file("tools.json"), list.to_string())?;
             let servers = json!({ "mcpServers": { SERVER_NAME: {
                 "type": "stdio",
-                "command": self.settings.inventory,
+                "command": self.inventory,
                 "args": ["list-tools", file("tools.json")],
             }}});
             std::fs::write(file("mcp.json"), servers.to_string())?;
@@ -116,7 +117,7 @@ impl ClaudeAgent {
         if let Some(effort) = request.effort {
             command.args(["--effort", effort]);
         }
-        if self.show_thinking.load(Ordering::Relaxed) {
+        if request.show_thinking {
             command.args([THINKING_FLAG, "summarized"]);
         }
         Ok((Process::spawn(command)?, scratch))
@@ -160,7 +161,7 @@ impl ClaudeAgent {
         let scratch = self.home.scratch().map_err(failed)?;
         let mut command = self
             .home
-            .command(&self.settings.command, scratch.path())
+            .command(&self.command, scratch.path())
             .map_err(failed)?;
         command.args(arguments).stdin(std::process::Stdio::null());
         match timeout(CHECK_LIMIT, command.output()).await {
@@ -177,7 +178,8 @@ impl ClaudeAgent {
 impl Agent for ClaudeAgent {
     async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
         let mut frames = frames::render(conversation)?;
-        let request = Request {
+        let mut request = Request {
+            show_thinking: self.show_thinking.load(Ordering::Relaxed),
             model: cli_model(conversation.model.as_deref()),
             effort: conversation.effort.as_deref().and_then(cli_effort),
             system: conversation.instructions(),
@@ -190,13 +192,14 @@ impl Agent for ClaudeAgent {
                 Err(failure) => failure,
             };
             let detail = failure.detail.to_lowercase();
-            if detail.contains(THINKING_FLAG) && self.show_thinking.swap(false, Ordering::Relaxed) {
+            if request.show_thinking && detail.contains(THINKING_FLAG) {
+                request.show_thinking = false;
+                self.show_thinking.store(false, Ordering::Relaxed);
                 tracing::debug!("this claude CLI cannot show its thinking");
-            } else if frames::has_thoughts(&frames)
-                && (detail.contains("thinking") || detail.contains("signature"))
+            } else if (detail.contains("thinking") || detail.contains("signature"))
+                && frames::drop_thoughts(&mut frames)
             {
                 tracing::debug!("Claude refused earlier thinking, leaving it out");
-                frames::drop_thoughts(&mut frames);
             } else {
                 if matches!(failure.error, RelayError::SignedOut(_)) {
                     *self.checked.lock().await = None;
@@ -231,13 +234,10 @@ fn cli_model(model: Option<&str>) -> &str {
         .map_or(model, |(_, alias)| alias)
 }
 
-fn cli_effort(effort: &str) -> Option<&'static str> {
+fn cli_effort(effort: &str) -> Option<&str> {
     match effort {
-        "none" | "minimal" | "low" => Some("low"),
-        "medium" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" => Some("xhigh"),
-        "max" => Some("max"),
+        "none" | "minimal" => Some("low"),
+        "low" | "medium" | "high" | "xhigh" | "max" => Some(effort),
         _ => None,
     }
 }

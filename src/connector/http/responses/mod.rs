@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use super::error::ApiError;
 use super::Api;
-use crate::application::{Relay, Turn};
-use crate::domain::{Event, RelayError};
+use crate::application::OpenTurn;
+use crate::domain::RelayError;
 use answer::Answer;
 use history::Blocks;
 pub use history::History;
@@ -42,8 +42,7 @@ pub async fn handle(
     past.push(Arc::new(input));
     let turn = relay.open(&conversation).await?;
     let exchange = Exchange {
-        relay,
-        turn: Some(turn),
+        turn,
         answer,
         record: store.then_some((history, past)),
     };
@@ -55,9 +54,7 @@ pub async fn handle(
 }
 
 struct Exchange {
-    relay: Arc<Relay>,
-    /// Gone once the answer is complete.
-    turn: Option<Box<dyn Turn>>,
+    turn: OpenTurn,
     answer: Answer,
     /// Where to keep the conversation, and its messages so far.
     record: Option<(Arc<History>, Blocks)>,
@@ -66,28 +63,15 @@ struct Exchange {
 impl Exchange {
     /// The next wire events, or `None` once the answer is complete.
     async fn advance(&mut self) -> Result<Option<Vec<Value>>, RelayError> {
-        let Some(turn) = &mut self.turn else {
+        let Some(event) = self.turn.next().await? else {
             return Ok(None);
         };
-        let event = turn.next().await?;
-        let call_ids: Option<Vec<String>> = match &event {
-            Event::ToolCalls {
-                calls,
-                paused: true,
-                ..
-            } => Some(calls.iter().map(|call| call.id.clone()).collect()),
-            _ => None,
-        };
-        let complete = matches!(event, Event::ToolCalls { .. } | Event::Finished { .. });
         let frames = self.answer.push(event);
-        if complete {
-            // Both before the client hears of it: it may continue at once.
+        if self.turn.is_over() {
+            // Before the client hears of it: it may continue at once.
             if let Some((history, mut messages)) = self.record.take() {
                 messages.push(Arc::new(vec![self.answer.message()]));
                 history.insert(self.answer.id().to_owned(), messages);
-            }
-            if let (Some(turn), Some(call_ids)) = (self.turn.take(), call_ids) {
-                self.relay.suspend(turn, call_ids);
             }
         }
         Ok(Some(frames))
@@ -116,7 +100,6 @@ impl Exchange {
                     Ok(None) => break,
                     Err(error) => {
                         tracing::warn!(%error, "the answer was cut short");
-                        self.turn = None;
                         self.answer.fail(&ApiError::from(error))
                     }
                 };

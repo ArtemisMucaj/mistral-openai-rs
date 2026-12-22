@@ -2,4 +2,7 @@
 
 pub mod acp;
 pub mod claude;
+mod clock;
+mod command;
 pub mod http;
+mod mcp;

@@ -34,6 +34,14 @@ impl Agents {
     }
 }
 
+fn log(error: &RelayError) {
+    match error {
+        // Nobody needs every agent.
+        RelayError::AgentUnavailable { .. } => tracing::info!("models left out: {error}"),
+        _ => tracing::warn!("models left out: {error}"),
+    }
+}
+
 #[async_trait]
 impl Agent for Agents {
     async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
@@ -49,34 +57,28 @@ impl Agent for Agents {
         let mut failures = Vec::new();
         let mut known = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         for (answer, known) in answers.into_iter().zip(known.iter_mut()) {
-            let failure = match answer {
+            match answer {
                 Ok(offered) => {
                     models.extend(offered);
-                    None
+                    *known = None;
                 }
-                Err(error) => Some(error),
-            };
-            if let Some(error) = &failure {
-                if known.as_ref() != Some(error) {
-                    match error {
-                        // Nobody needs every agent.
-                        RelayError::AgentUnavailable { .. } => {
-                            tracing::info!("models left out: {error}");
-                        }
-                        _ => tracing::warn!("models left out: {error}"),
+                Err(error) => {
+                    if known.as_ref() != Some(&error) {
+                        log(&error);
                     }
+                    *known = Some(error.clone());
+                    failures.push(error);
                 }
-                failures.push(error.clone());
             }
-            *known = failure;
         }
         if failures.len() < self.agents.len() {
             return Ok(models);
         }
         // Being signed out is the failure that can end without a restart.
-        let signed_out = |error: &RelayError| matches!(error, RelayError::SignedOut(_));
-        let index = failures.iter().position(signed_out).unwrap_or(0);
-        failures.into_iter().nth(index).map_or(Ok(models), Err)
+        let first = failures
+            .into_iter()
+            .min_by_key(|error| !matches!(error, RelayError::SignedOut(_)));
+        first.map_or(Ok(models), Err)
     }
 
     fn serves(&self, model: &str) -> bool {

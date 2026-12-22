@@ -63,6 +63,16 @@ impl Server {
         (response.status().as_u16(), response.json().await.unwrap())
     }
 
+    pub async fn post_response(&self, body: &Value) -> reqwest::Response {
+        let url = format!("{}/responses", self.url);
+        self.client.post(url).json(body).send().await.unwrap()
+    }
+
+    pub async fn respond(&self, body: Value) -> (u16, Value) {
+        let response = self.post_response(&body).await;
+        (response.status().as_u16(), response.json().await.unwrap())
+    }
+
     /// The `data:` payloads of a streamed answer, without the final `[DONE]`.
     pub async fn stream(&self, mut body: Value) -> Vec<Value> {
         body["stream"] = true.into();
@@ -92,6 +102,13 @@ pub fn function(name: &str) -> Value {
             "required": ["city"],
         },
     }})
+}
+
+/// The function calls in an answer of the Responses API.
+pub fn calls(response: &Value) -> Vec<Value> {
+    let output = response["output"].as_array().unwrap();
+    let is_call = |item: &&Value| item["type"] == "function_call";
+    output.iter().filter(is_call).cloned().collect()
 }
 
 /// The conversation after running every tool call in `answer`.

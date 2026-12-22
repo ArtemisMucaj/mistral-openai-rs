@@ -5,7 +5,7 @@ mod support;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use support::{fake_claude, function, user, with_results};
+use support::{calls, fake_claude, function, user, with_results};
 
 const MODEL: &str = "claude-haiku";
 
@@ -133,33 +133,25 @@ async fn streams_thinking_text_and_calls() {
 #[tokio::test]
 async fn responses_keep_thinking_between_requests() {
     let claude = fake_claude::serve("tool thinking").await;
-    let post = |body: Value| {
-        let request = claude
-            .server
-            .client
-            .post(format!("{}/responses", claude.server.url));
-        async move {
-            let response = request.json(&body).send().await.unwrap();
-            response.json::<Value>().await.unwrap()
-        }
-    };
     let tools = json!([{ "type": "function", "name": "weather",
         "parameters": { "type": "object" } }]);
-    let first = post(json!({ "model": MODEL, "input": "weather?", "tools": tools })).await;
-    let results: Vec<Value> = first["output"]
-        .as_array()
-        .unwrap()
+    let (_, first) = claude
+        .server
+        .respond(json!({ "model": MODEL, "input": "weather?", "tools": tools }))
+        .await;
+    let results: Vec<Value> = calls(&first)
         .iter()
-        .filter(|item| item["type"] == "function_call")
         .map(|call| {
             json!({ "type": "function_call_output", "call_id": call["call_id"], "output": "sun" })
         })
         .collect();
     assert_eq!(results.len(), 3, "{first}");
-    let second = post(json!({
-        "model": MODEL, "input": results, "tools": tools, "previous_response_id": first["id"],
-    }))
-    .await;
+    let (_, second) = claude
+        .server
+        .respond(json!({
+            "model": MODEL, "input": results, "tools": tools, "previous_response_id": first["id"],
+        }))
+        .await;
     assert_eq!(second["status"], "completed", "{second}");
     assert_eq!(
         claude.log()[1]["messages"][1]["content"][0]["type"],

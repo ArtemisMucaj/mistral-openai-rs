@@ -5,8 +5,9 @@
 
 use std::io::{BufRead, Write};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
+use crate::connector::mcp;
 use crate::domain::Tool;
 
 pub const SERVER_NAME: &str = "caller";
@@ -17,13 +18,7 @@ pub const PREFIX: &str = "mcp__caller__";
 pub fn describe(tools: &[Tool]) -> Value {
     tools
         .iter()
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": tool.parameters,
-            })
-        })
+        .map(|tool| mcp::definition(&tool.name, tool))
         .collect()
 }
 
@@ -33,37 +28,19 @@ pub fn serve(tools: &Value, input: impl BufRead, mut output: impl Write) -> std:
         let Ok(request) = serde_json::from_str::<Value>(&line?) else {
             continue;
         };
-        if request["id"].is_null() {
-            continue;
+        let refuse = |_: &Value| Err("The caller runs its functions itself.");
+        if let Some(reply) = mcp::reply(SERVER_NAME, &request, || tools.clone(), refuse) {
+            writeln!(output, "{reply}")?;
+            output.flush()?;
         }
-        let mut reply = answer(tools, &request);
-        reply["jsonrpc"] = "2.0".into();
-        reply["id"] = request["id"].clone();
-        writeln!(output, "{reply}")?;
-        output.flush()?;
     }
     Ok(())
 }
 
-fn answer(tools: &Value, request: &Value) -> Value {
-    match request["method"].as_str() {
-        Some("initialize") => json!({ "result": {
-            "protocolVersion": request["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-        }}),
-        Some("ping") => json!({ "result": {} }),
-        Some("tools/list") => json!({ "result": { "tools": tools } }),
-        Some("tools/call") => json!({ "result": {
-            "isError": true,
-            "content": [{ "type": "text", "text": "The caller runs its functions itself." }],
-        }}),
-        _ => json!({ "error": { "code": -32601, "message": "Method not found" } }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

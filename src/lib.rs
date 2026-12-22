@@ -1,4 +1,4 @@
-//! Local OpenAI-compatible server backed by an Agent Client Protocol agent.
+//! OpenAI-compatible server answered by coding agents.
 
 pub mod application;
 pub mod connector;

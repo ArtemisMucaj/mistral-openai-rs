@@ -1,7 +1,5 @@
 //! What the two APIs have in common on the wire.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use serde_json::{json, Value};
 
 use crate::domain::{Image, RelayError};
@@ -25,11 +23,4 @@ pub fn parameters(schema: Option<Value>) -> Value {
     schema
         .filter(|schema| schema.get("type").is_some())
         .unwrap_or_else(|| json!({ "type": "object", "properties": {} }))
-}
-
-/// Seconds since the Unix epoch.
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }

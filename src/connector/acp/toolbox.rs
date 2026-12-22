@@ -14,19 +14,17 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+use crate::connector::mcp;
 use crate::domain::{RelayError, Tool};
 
 /// Name of the MCP server in the agent's session.
 pub const SERVER_NAME: &str = "host";
 /// The agent groups the functions of an MCP server under this prefix.
 pub const FUNCTION_GROUP: &str = "mcp_host";
-
-const METHOD_NOT_FOUND: i64 = -32601;
-const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
 struct Approved {
     alias: String,
@@ -105,13 +103,7 @@ impl Toolbox {
     fn definitions(&self) -> Value {
         self.tools
             .iter()
-            .map(|(alias, tool)| {
-                json!({
-                    "name": alias,
-                    "description": tool.description,
-                    "inputSchema": tool.parameters,
-                })
-            })
+            .map(|(alias, tool)| mcp::definition(alias, tool))
             .collect()
     }
 
@@ -206,40 +198,22 @@ async fn answer(
     let Some(toolbox) = lock_shelf(&shelf).get(&token).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(id) = request.get("id") else {
-        return StatusCode::ACCEPTED.into_response();
+    let call = |params: &Value| {
+        let alias = params["name"].as_str().unwrap_or_default();
+        toolbox
+            .take_result(alias, &params["arguments"])
+            .ok_or("this call was not approved")
     };
-    let params = &request["params"];
-    let result = match request["method"].as_str().unwrap_or_default() {
-        "initialize" => json!({
-            "protocolVersion": params["protocolVersion"]
-                .as_str()
-                .unwrap_or(DEFAULT_PROTOCOL_VERSION),
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-        }),
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": toolbox.definitions() }),
-        "tools/call" => {
-            let alias = params["name"].as_str().unwrap_or_default();
-            match toolbox.take_result(alias, &params["arguments"]) {
-                Some(text) => json!({ "content": [{ "type": "text", "text": text }] }),
-                None => json!({
-                    "content": [{ "type": "text", "text": "this call was not approved" }],
-                    "isError": true,
-                }),
-            }
-        }
-        _ => {
-            let error = json!({ "code": METHOD_NOT_FOUND, "message": "method not found" });
-            return Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response();
-        }
-    };
-    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
+    match mcp::reply(SERVER_NAME, &request, || toolbox.definitions(), call) {
+        Some(reply) => Json(reply).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn tool(name: &str) -> Tool {

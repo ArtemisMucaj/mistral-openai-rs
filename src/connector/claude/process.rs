@@ -11,6 +11,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use crate::connector::command::isolated;
 use crate::domain::RelayError;
 
 /// How long the CLI may stay silent.
@@ -19,28 +20,7 @@ const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MAX_OUTPUT_TOKENS: &str = "32000";
 /// How much of the end of stderr is kept for error messages.
 const STDERR_KEPT: usize = 2048;
-/// API keys are left out on purpose, so the CLI uses the account the user
-/// signed in with.
-const INHERITED_VARIABLES: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USER",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TZ",
-    "TMPDIR",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "no_proxy",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "NODE_EXTRA_CA_CERTS",
-    TOKEN,
-];
+const INHERITED_VARIABLES: &[&str] = &["NODE_EXTRA_CA_CERTS", TOKEN];
 const FIXED_VARIABLES: &[(&str, &str)] = &[
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_AUTO_COMPACT", "1"),
@@ -76,16 +56,10 @@ impl Home {
 
     /// The CLI, ready to run with these arguments.
     pub fn command(&self, program: &str, scratch: &Path) -> std::io::Result<Command> {
-        let variables = INHERITED_VARIABLES
-            .iter()
-            .filter_map(|name| Some((name, std::env::var_os(name)?)));
-        let mut command = Command::new(program);
+        let mut command = isolated(program, INHERITED_VARIABLES);
         command
-            .env_clear()
-            .envs(variables)
             .envs(FIXED_VARIABLES.iter().copied())
-            .current_dir(self.workspace()?)
-            .kill_on_drop(true);
+            .current_dir(self.workspace()?);
         if std::env::var_os(TOKEN).is_some() {
             // With a token there is no sign-in to find, so nothing is shared
             // with the user's own settings.
@@ -136,11 +110,11 @@ impl Process {
     }
 
     /// Returns whether the CLI still reads its input.
-    pub async fn send(&mut self, line: &str) -> Result<bool, RelayError> {
+    pub async fn send(&mut self, line: &[u8]) -> Result<bool, RelayError> {
         let Some(input) = &mut self.input else {
             return Ok(false);
         };
-        let written = timeout(IDLE, input.write_all(line.as_bytes())).await;
+        let written = timeout(IDLE, input.write_all(line)).await;
         Ok(written.map_err(|_| silent())?.is_ok())
     }
 

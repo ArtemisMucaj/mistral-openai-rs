@@ -1,14 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use mistral_openai_rs::application::{Agent, Agents, Relay};
-use mistral_openai_rs::connector::acp::{AcpAgent, ProcessLauncher, Profile};
-use mistral_openai_rs::connector::claude::{inventory, ClaudeAgent, Settings};
+use mistral_openai_rs::connector::acp::{self, AcpAgent, ProcessLauncher, Profile};
+use mistral_openai_rs::connector::claude::{self, inventory, ClaudeAgent, Settings};
 use mistral_openai_rs::connector::http;
 use mistral_openai_rs::domain::RelayError;
 use tokio::net::TcpListener;
@@ -86,19 +85,21 @@ async fn main() -> Result<()> {
             .context("no data directory: pass --home")?
             .join(env!("CARGO_PKG_NAME")),
     };
-    if let Some(Action::ListTools { file }) = &options.action {
-        let tools = serde_json::from_slice(&std::fs::read(file)?)?;
-        inventory::serve(&tools, std::io::stdin().lock(), std::io::stdout())?;
-        return Ok(());
-    }
     let claude_home = home.join("claude");
     let profile = Profile::new(home);
     match options.action {
-        Some(Action::Login { account }) => match account {
-            Account::Vibe => login_to_vibe(&options.agent, &profile),
-            Account::Claude => login_to_claude(),
-        },
-        _ => {
+        Some(Action::ListTools { file }) => {
+            let tools = serde_json::from_slice(&std::fs::read(file)?)?;
+            inventory::serve(&tools, std::io::stdin().lock(), std::io::stdout())?;
+            Ok(())
+        }
+        Some(Action::Login {
+            account: Account::Vibe,
+        }) => Ok(acp::login(&options.agent, &profile)?),
+        Some(Action::Login {
+            account: Account::Claude,
+        }) => Ok(claude::login(CLAUDE)?),
+        None => {
             let api_key = options.api_key.filter(|key| !key.is_empty());
             if api_key.is_none() && !options.listen.is_loopback() {
                 bail!("listening on {} needs an API key", options.listen);
@@ -120,36 +121,6 @@ async fn main() -> Result<()> {
             serve(address, api_key, Arc::new(relay)).await
         }
     }
-}
-
-fn login_to_vibe(command: &str, profile: &Profile) -> Result<()> {
-    profile.install()?;
-    let mut setup = Command::new(command);
-    setup
-        .arg("--setup")
-        .env("VIBE_HOME", &profile.home)
-        .env_remove("MISTRAL_API_KEY");
-    sign_in(setup)
-}
-
-fn login_to_claude() -> Result<()> {
-    let mut login = Command::new(CLAUDE);
-    login
-        .args(["auth", "login", "--claudeai"])
-        .env_remove("ANTHROPIC_API_KEY");
-    sign_in(login)
-}
-
-fn sign_in(mut command: Command) -> Result<()> {
-    let name = command.get_program().to_string_lossy().into_owned();
-    let status = command
-        .env_remove("API_KEY")
-        .status()
-        .with_context(|| format!("could not start `{name}`: is it installed?"))?;
-    if !status.success() {
-        bail!("sign-in did not finish");
-    }
-    Ok(())
 }
 
 async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) -> Result<()> {

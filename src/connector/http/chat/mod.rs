@@ -25,10 +25,10 @@ pub async fn handle(
     let conversation = request.into_conversation()?;
     let turn = relay.open(&conversation).await?;
     if stream {
-        Ok(answer::stream(relay, turn, header, include_usage)
+        Ok(answer::stream(turn, header, include_usage)
             .await?
             .into_response())
     } else {
-        Ok(answer::buffer(&relay, turn, &header).await?.into_response())
+        Ok(answer::buffer(turn, &header).await?.into_response())
     }
 }

@@ -3,8 +3,8 @@
 use serde_json::{json, Value};
 
 use super::super::error::ApiError;
-use super::super::wire::now;
 use super::request::ResponsesRequest;
+use crate::connector::clock::now;
 use crate::domain::{Event, FinishReason, Message, Role, ToolCall, Usage};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -35,7 +35,14 @@ pub struct ToolCall {
 
 /// Thinking that its model can check and read again in later turns.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Thought {
+pub struct Thought {
+    /// Whose thinking it is. Models refuse that of others.
+    pub format: String,
+    pub body: ThoughtBody,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThoughtBody {
     Signed { text: String, signature: String },
     Encrypted(String),
 }

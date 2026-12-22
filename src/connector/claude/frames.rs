@@ -1,9 +1,29 @@
 //! Turns a conversation into the messages the CLI reads.
 
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::inventory::PREFIX;
-use crate::domain::{Conversation, Message, RelayError, Role, Thought, ToolCall};
+use super::THOUGHT_FORMAT;
+use crate::domain::{Conversation, Message, RelayError, Role, Thought, ThoughtBody, ToolCall};
+
+/// Borrows its content, which may hold large images.
+#[derive(Serialize)]
+struct Line<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: Body<'a>,
+    parent_tool_use_id: Option<&'static str>,
+    session_id: &'static str,
+    #[serde(rename = "shouldQuery", skip_serializing_if = "Option::is_none")]
+    should_query: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct Body<'a> {
+    role: &'static str,
+    content: &'a [Value],
+}
 
 /// One message as the model sees it. Roles alternate between frames.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,18 +35,22 @@ pub struct Frame {
 
 impl Frame {
     /// The line to send. Only the last frame asks for an answer.
-    pub fn line(&self, last: bool) -> String {
+    pub fn line(&self, last: bool) -> Result<Vec<u8>, RelayError> {
         let role = if self.assistant { "assistant" } else { "user" };
-        let mut line = json!({
-            "type": role,
-            "message": { "role": role, "content": self.content },
-            "parent_tool_use_id": null,
-            "session_id": "",
-        });
-        if !self.assistant && !last {
-            line["shouldQuery"] = false.into();
-        }
-        format!("{line}\n")
+        let line = Line {
+            kind: role,
+            message: Body {
+                role,
+                content: &self.content,
+            },
+            parent_tool_use_id: None,
+            session_id: "",
+            should_query: (!self.assistant && !last).then_some(false),
+        };
+        let mut line = serde_json::to_vec(&line)
+            .map_err(|error| RelayError::Agent(format!("could not write a message: {error}")))?;
+        line.push(b'\n');
+        Ok(line)
     }
 
     fn is_thought(block: &Value) -> bool {
@@ -71,21 +95,25 @@ pub fn render(conversation: &Conversation) -> Result<Vec<Frame>, RelayError> {
     }
 }
 
-pub fn has_thoughts(frames: &[Frame]) -> bool {
-    frames
-        .iter()
-        .any(|frame| frame.content.iter().any(Frame::is_thought))
-}
-
-pub fn drop_thoughts(frames: &mut Vec<Frame>) {
+/// Returns whether there were any.
+pub fn drop_thoughts(frames: &mut Vec<Frame>) -> bool {
+    let mut dropped = false;
     for frame in frames.iter_mut() {
+        let before = frame.content.len();
         frame.content.retain(|block| !Frame::is_thought(block));
+        dropped |= frame.content.len() < before;
     }
     frames.retain(|frame| !frame.content.is_empty());
+    dropped
 }
 
 fn blocks(message: &Message) -> Vec<Value> {
-    let mut content: Vec<Value> = message.thoughts.iter().map(thought).collect();
+    let mut content: Vec<Value> = message
+        .thoughts
+        .iter()
+        .filter(|thought| thought.format == THOUGHT_FORMAT)
+        .map(thought)
+        .collect();
     if !message.text.trim().is_empty() {
         content.push(text(&message.text));
     }
@@ -113,11 +141,11 @@ fn text(text: &str) -> Value {
 }
 
 fn thought(thought: &Thought) -> Value {
-    match thought {
-        Thought::Signed { text, signature } => {
+    match &thought.body {
+        ThoughtBody::Signed { text, signature } => {
             json!({ "type": "thinking", "thinking": text, "signature": signature })
         }
-        Thought::Encrypted(data) => json!({ "type": "redacted_thinking", "data": data }),
+        ThoughtBody::Encrypted(data) => json!({ "type": "redacted_thinking", "data": data }),
     }
 }
 
@@ -141,10 +169,6 @@ fn call_id(id: &str) -> String {
     if !id.is_empty() && id.len() <= 64 && id.chars().all(allowed) {
         return id.to_owned();
     }
-    let hex: String = id.bytes().map(|byte| format!("{byte:02x}")).collect();
-    if hex.len() < 60 {
-        return format!("id_{hex}");
-    }
     let name = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, id.as_bytes());
     format!("id_{}", name.simple())
 }
@@ -163,10 +187,15 @@ mod tests {
     #[test]
     fn merges_roles_and_puts_results_first() {
         let mut ask = Message::new(Role::Assistant, "");
-        ask.thoughts.push(Thought::Signed {
-            text: "Hm".into(),
-            signature: "s".into(),
-        });
+        for format in [THOUGHT_FORMAT, "another-model"] {
+            ask.thoughts.push(Thought {
+                format: format.into(),
+                body: ThoughtBody::Signed {
+                    text: "Hm".into(),
+                    signature: "s".into(),
+                },
+            });
+        }
         ask.tool_calls.push(ToolCall {
             id: "a:1".into(),
             name: "now".into(),
@@ -190,9 +219,8 @@ mod tests {
             frames[2].content[0]["tool_use_id"],
             frames[1].content[1]["id"]
         );
-        assert!(has_thoughts(&frames));
-        drop_thoughts(&mut frames);
-        assert!(!has_thoughts(&frames));
+        assert!(drop_thoughts(&mut frames));
+        assert!(!drop_thoughts(&mut frames));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 # Working on this crate
 
 - `src/domain`: plain types. `src/application`: the `Agent` and `Turn` ports,
-  choosing the agent for a model, and matching requests to turns. `src/connector`: the ACP agent, the
-  Claude CLI and the HTTP API.
-  Dependencies point inwards.
+  choosing the agent for a model, and matching requests to turns.
+  `src/connector`: the ACP agent, the Claude CLI and the HTTP API. Dependencies
+  point inwards: the domain knows no other layer, the application only the
+  domain, and no connector another one. What they share sits beside them.
+  `src/main.rs` only puts the parts together.
 - Before a commit: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test`. After touching `src/connector/acp`, or for a new Vibe release,
   also run the ignored tests in `tests/real_agent.rs`. For

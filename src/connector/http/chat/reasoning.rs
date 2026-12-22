@@ -3,49 +3,44 @@
 
 use serde_json::{json, Value};
 
-use crate::domain::Thought;
-
-const FORMAT: &str = "anthropic-claude-v1";
+use crate::domain::{Thought, ThoughtBody};
 
 pub fn detail(thought: &Thought) -> Value {
-    // Clients merge details that share an index, so each gets its own.
-    let index = uuid::Uuid::new_v4().as_u128() as u32;
-    match thought {
-        Thought::Encrypted(data) => json!({
-            "type": "reasoning.encrypted", "data": data, "format": FORMAT, "index": index,
+    let mut detail = match &thought.body {
+        ThoughtBody::Encrypted(data) => json!({ "type": "reasoning.encrypted", "data": data }),
+        // Open WebUI drops details that have neither text nor data.
+        ThoughtBody::Signed { text, signature } if text.is_empty() => json!({
+            "type": "reasoning.text", "text": "", "signature": signature, "data": "signed",
         }),
-        Thought::Signed { text, signature } => {
-            let mut detail = json!({
-                "type": "reasoning.text",
-                "text": text,
-                "signature": signature,
-                "format": FORMAT,
-                "index": index,
-            });
-            if text.is_empty() {
-                // Open WebUI drops details that have neither text nor data.
-                detail["data"] = "signed".into();
-            }
-            detail
-        }
-    }
+        ThoughtBody::Signed { text, signature } => json!({
+            "type": "reasoning.text", "text": text, "signature": signature,
+        }),
+    };
+    detail["format"] = thought.format.as_str().into();
+    // Clients merge details that share an index, so each gets its own.
+    detail["index"] = (uuid::Uuid::new_v4().as_u128() as u32).into();
+    detail
 }
 
-/// Details in another model's format are left out.
+/// Details that no model could check are left out.
 pub fn thoughts(details: &[Value]) -> Vec<Thought> {
-    let text = |detail: &Value, key: &str| detail[key].as_str().unwrap_or_default().to_owned();
-    details
-        .iter()
-        .filter(|detail| detail["format"] == FORMAT)
-        .filter_map(|detail| match detail["type"].as_str() {
-            Some("reasoning.encrypted") => Some(Thought::Encrypted(text(detail, "data"))),
-            Some("reasoning.text") if detail["signature"].is_string() => Some(Thought::Signed {
-                text: text(detail, "text"),
-                signature: text(detail, "signature"),
-            }),
-            _ => None,
-        })
-        .collect()
+    details.iter().filter_map(thought).collect()
+}
+
+fn thought(detail: &Value) -> Option<Thought> {
+    let field = |key: &str| detail[key].as_str().map(str::to_owned);
+    let body = match detail["type"].as_str()? {
+        "reasoning.encrypted" => ThoughtBody::Encrypted(field("data")?),
+        "reasoning.text" => ThoughtBody::Signed {
+            text: field("text").unwrap_or_default(),
+            signature: field("signature")?,
+        },
+        _ => return None,
+    };
+    Some(Thought {
+        format: field("format")?,
+        body,
+    })
 }
 
 #[cfg(test)]
@@ -55,14 +50,18 @@ mod tests {
     #[test]
     fn thoughts_survive_the_round_trip() {
         let sent = [
-            Thought::Signed {
+            ThoughtBody::Signed {
                 text: "Hm.".into(),
                 signature: "s".into(),
             },
-            Thought::Encrypted("d".into()),
-        ];
+            ThoughtBody::Encrypted("d".into()),
+        ]
+        .map(|body| Thought {
+            format: "f".into(),
+            body,
+        });
         let mut details: Vec<Value> = sent.iter().map(detail).collect();
-        details.push(json!({ "type": "reasoning.text", "text": "x", "format": "other" }));
+        details.push(json!({ "type": "reasoning.text", "text": "unsigned", "format": "f" }));
         assert_eq!(thoughts(&details), sent);
     }
 }

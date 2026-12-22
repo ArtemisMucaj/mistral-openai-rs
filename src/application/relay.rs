@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{Agent, ToolResults, Turn};
-use crate::domain::{Conversation, Message, Model, RelayError, Role};
+use crate::domain::{Conversation, Event, Message, Model, RelayError, Role, ToolCall};
 
 struct Suspended {
     call_ids: HashSet<String>,
@@ -35,17 +35,23 @@ impl Relay {
 
     /// Results for a turn that is gone (expired, or lost in a restart) are not
     /// an error: the history holds them, so a new turn can pick up from there.
-    pub async fn open(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
-        if let Some(turn) = self.resume(&conversation.messages)? {
-            return Ok(turn);
-        }
-        self.agent.start(conversation).await
+    pub async fn open(
+        self: &Arc<Self>,
+        conversation: &Conversation,
+    ) -> Result<OpenTurn, RelayError> {
+        let turn = match self.resume(&conversation.messages)? {
+            Some(turn) => turn,
+            None => self.agent.start(conversation).await?,
+        };
+        Ok(OpenTurn {
+            relay: Arc::clone(self),
+            turn: Some(turn),
+        })
     }
 
-    /// Keep a turn that is waiting for the results of `call_ids`.
-    pub fn suspend(&self, turn: Box<dyn Turn>, call_ids: impl IntoIterator<Item = String>) {
+    fn suspend(&self, turn: Box<dyn Turn>, calls: &[ToolCall]) {
         self.lock().push(Suspended {
-            call_ids: call_ids.into_iter().collect(),
+            call_ids: calls.iter().map(|call| call.id.clone()).collect(),
             since: Instant::now(),
             turn,
         });
@@ -94,5 +100,40 @@ impl Relay {
         self.suspended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The part of a turn that answers one request. Dropping it before its end
+/// cancels the turn.
+pub struct OpenTurn {
+    relay: Arc<Relay>,
+    /// Gone once the answer is complete.
+    turn: Option<Box<dyn Turn>>,
+}
+
+impl OpenTurn {
+    /// The next event, or `None` once the answer is complete or has failed.
+    ///
+    /// A turn that waits for tool results is back with the relay before its
+    /// calls are returned, because the client may answer them at once.
+    pub async fn next(&mut self) -> Result<Option<Event>, RelayError> {
+        let Some(turn) = &mut self.turn else {
+            return Ok(None);
+        };
+        let event = turn.next().await;
+        match &event {
+            Ok(Event::ToolCalls { calls, paused, .. }) => {
+                if let Some(turn) = self.turn.take().filter(|_| *paused) {
+                    self.relay.suspend(turn, calls);
+                }
+            }
+            Ok(Event::Finished { .. }) | Err(_) => self.turn = None,
+            Ok(_) => {}
+        }
+        event.map(Some)
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.turn.is_none()
     }
 }

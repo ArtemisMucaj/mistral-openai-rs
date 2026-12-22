@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use async_trait::async_trait;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -10,6 +8,7 @@ use super::inventory::{PREFIX, SERVER_NAME};
 use super::process::{redact, Process};
 use super::reply::Reply;
 use crate::application::{ToolResults, Turn};
+use crate::connector::clock::now;
 use crate::domain::{Event, RelayError, Tool, Usage};
 
 pub const SIGN_IN: &str =
@@ -70,7 +69,7 @@ impl ClaudeTurn {
     pub async fn begin(&mut self, frames: &[Frame]) -> Result<(), Failure> {
         for (index, frame) in frames.iter().enumerate() {
             let last = index + 1 == frames.len();
-            if !self.process.send(&frame.line(last)).await? {
+            if !self.process.send(&frame.line(last)?).await? {
                 return Err(self.failure(&Value::Null).await);
             }
             if !frame.assistant && !last {
@@ -82,12 +81,23 @@ impl ClaudeTurn {
         Ok(())
     }
 
+    /// The next event. The CLI ending is a failure, because `result` is the
+    /// last event that is read.
+    async fn event(&mut self) -> Result<Value, Failure> {
+        let Some(event) = self.process.event().await? else {
+            return Err(self.failure(&Value::Null).await);
+        };
+        if event["type"] == "system" {
+            self.check(&event)?;
+        }
+        Ok(event)
+    }
+
     /// The CLI reorders messages that arrive before it has recorded the last.
     async fn acknowledged(&mut self) -> Result<(), Failure> {
         loop {
-            let event = self.process.event().await?.unwrap_or_default();
+            let event = self.event().await?;
             match event["type"].as_str() {
-                Some("system") => self.check(&event)?,
                 Some("result") if event["is_error"] == true => {
                     return Err(self.failure(&event).await)
                 }
@@ -98,22 +108,20 @@ impl ClaudeTurn {
                     .into());
                 }
                 Some("result") => return Ok(()),
-                Some(_) => {}
-                None => return Err(self.failure(&event).await),
+                _ => {}
             }
         }
     }
 
     async fn advance(&mut self) -> Result<Event, Failure> {
         loop {
-            let event = self.process.event().await?.unwrap_or_default();
+            let event = self.event().await?;
             match event["type"].as_str() {
                 Some("stream_event") => {
                     if let Some(event) = self.reply.absorb(&event["event"]) {
                         return Ok(event);
                     }
                 }
-                Some("system") => self.check(&event)?,
                 Some("assistant") => {
                     let error = event["error"]
                         .as_str()
@@ -135,8 +143,7 @@ impl ClaudeTurn {
                         RelayError::Agent("Claude finished without a reply".into()).into()
                     });
                 }
-                Some(_) => {}
-                None => return Err(self.failure(&event).await),
+                _ => {}
             }
         }
     }
@@ -190,10 +197,7 @@ impl ClaudeTurn {
     }
 
     fn limit_message(&self) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |now| now.as_secs());
-        match self.resets_at.and_then(|at| at.checked_sub(now)) {
+        match self.resets_at.and_then(|at| at.checked_sub(now())) {
             Some(left) => format!(
                 "Claude plan limit reached, it resets in {}h{:02}",
                 left / 3600,
