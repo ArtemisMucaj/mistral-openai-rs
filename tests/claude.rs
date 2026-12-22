@@ -180,8 +180,70 @@ async fn reports_how_an_answer_ended() {
     for (scenario, reason) in [("max_tokens", "length"), ("refusal", "content_filter")] {
         let claude = fake_claude::serve(scenario).await;
         let (_, answer) = claude.server.chat(ask(vec![user("hi")])).await;
-        assert_eq!(answer["choices"][0]["finish_reason"], reason);
+        assert_eq!(answer["choices"][0]["finish_reason"], reason, "{answer}");
     }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_long_is_cut_once() {
+    let claude = fake_claude::serve("max_tokens").await;
+    let (_, answer) = claude.server.chat(ask_with_tool(vec![user("hi")])).await;
+    let choice = &answer["choices"][0];
+    assert_eq!(choice["finish_reason"], "length", "{answer}");
+    assert_eq!(choice["message"]["content"], "cut");
+    assert!(choice["message"]["tool_calls"].is_null(), "{answer}");
+    assert_eq!(answer["usage"]["prompt_tokens"], 18);
+    assert_eq!(answer["usage"]["completion_tokens"], 4);
+}
+
+#[tokio::test]
+async fn forgets_an_attempt_that_broke_off() {
+    let claude = fake_claude::serve("tool broken_off each").await;
+    let (status, answer) = claude.server.chat(ask_with_tool(vec![user("hi")])).await;
+    assert_eq!(status, 200, "{answer}");
+    let calls = &answer["choices"][0]["message"]["tool_calls"];
+    assert_eq!(calls.as_array().unwrap().len(), 1, "{answer}");
+}
+
+#[tokio::test]
+async fn functions_keep_names_that_the_cli_changes() {
+    let claude = fake_claude::serve("tool each").await;
+    let names = ["git.search", "git_search", "a b/c"];
+    let tools: Vec<Value> = names.iter().map(|name| function(name)).collect();
+    let messages = vec![user("search")];
+    let mut body = json!({ "model": MODEL, "messages": messages, "tools": tools });
+    let (_, answer) = claude.server.chat(body.clone()).await;
+    let calls = answer["choices"][0]["message"]["tool_calls"].as_array();
+    let called: Vec<&Value> = calls
+        .unwrap()
+        .iter()
+        .map(|call| &call["function"]["name"])
+        .collect();
+    assert_eq!(called, names);
+
+    body["messages"] = with_results(messages, &answer, |_| "found".into()).into();
+    claude.server.chat(body).await;
+    let sent = &claude.log()[1]["messages"][1]["content"];
+    assert_eq!(sent[0]["name"], "mcp__caller__git_search");
+    assert_eq!(sent[1]["name"], "mcp__caller__git_search_2");
+    assert_eq!(sent[2]["name"], "mcp__caller__a_b_c");
+}
+
+#[tokio::test]
+async fn clears_what_a_killed_server_left_behind() {
+    let claude = fake_claude::serve("").await;
+    let runs = claude.folder.path().join("home/run");
+    let (old, new) = (runs.join("old"), runs.join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(old.join("system.md"), "secret").unwrap();
+    let days_ago = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+    let folder = std::fs::File::open(&old).unwrap();
+    folder.set_modified(days_ago).unwrap();
+    claude.server.chat(ask(vec![user("hi")])).await;
+    assert!(!old.exists());
+    // It may belong to another server that is still running.
+    assert!(new.exists());
 }
 
 #[tokio::test]
@@ -192,6 +254,7 @@ async fn explains_failures() {
         ("signed_out", 401, "login claude"),
         ("too_long", 400, "too long"),
         ("api_key", 502, "API key"),
+        ("no_status", 502, "status: boom"),
         ("old_version", 502, "too old"),
         ("old_history", 502, "claude update"),
         ("crash", 502, "boom: bad token [redacted]"),

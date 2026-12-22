@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::inventory::PREFIX;
+use super::inventory::Functions;
 use super::THOUGHT_FORMAT;
 use crate::domain::{Conversation, Message, RelayError, Role, Thought, ThoughtBody, ToolCall};
 
@@ -61,11 +61,14 @@ impl Frame {
     }
 }
 
-pub fn render(conversation: &Conversation) -> Result<Vec<Frame>, RelayError> {
+pub fn render(
+    conversation: &Conversation,
+    functions: &Functions,
+) -> Result<Vec<Frame>, RelayError> {
     let mut frames: Vec<Frame> = Vec::new();
     for message in conversation.history() {
         let assistant = message.role == Role::Assistant;
-        let content = blocks(message);
+        let content = blocks(message, functions);
         if content.is_empty() {
             continue;
         }
@@ -107,7 +110,7 @@ pub fn drop_thoughts(frames: &mut Vec<Frame>) -> bool {
     dropped
 }
 
-fn blocks(message: &Message) -> Vec<Value> {
+fn blocks(message: &Message, functions: &Functions) -> Vec<Value> {
     let mut content: Vec<Value> = message
         .thoughts
         .iter()
@@ -132,7 +135,12 @@ fn blocks(message: &Message) -> Vec<Value> {
         }
         return vec![result];
     }
-    content.extend(message.tool_calls.iter().map(call));
+    content.extend(
+        message
+            .tool_calls
+            .iter()
+            .map(|call| tool_use(call, functions)),
+    );
     content
 }
 
@@ -149,7 +157,7 @@ fn thought(thought: &Thought) -> Value {
     }
 }
 
-fn call(call: &ToolCall) -> Value {
+fn tool_use(call: &ToolCall, functions: &Functions) -> Value {
     let input = match serde_json::from_str(&call.arguments) {
         Ok(Value::Object(input)) => Value::Object(input),
         _ if call.arguments.trim().is_empty() => json!({}),
@@ -158,7 +166,7 @@ fn call(call: &ToolCall) -> Value {
     json!({
         "type": "tool_use",
         "id": call_id(&call.id),
-        "name": format!("{PREFIX}{}", call.name),
+        "name": functions.model_name(&call.name),
         "input": input,
     })
 }
@@ -176,6 +184,10 @@ fn call_id(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rendered(messages: Vec<Message>) -> Result<Vec<Frame>, RelayError> {
+        render(&conversation(messages), &Functions::new(Vec::new()))
+    }
 
     fn conversation(messages: Vec<Message>) -> Conversation {
         Conversation {
@@ -203,13 +215,13 @@ mod tests {
         });
         let mut result = Message::new(Role::Tool, "noon");
         result.tool_call_id = Some("a:1".into());
-        let mut frames = render(&conversation(vec![
+        let mut frames = rendered(vec![
             Message::new(Role::System, "Be terse."),
             Message::new(Role::User, "Time?"),
             ask,
             Message::new(Role::User, "Quick!"),
             result,
-        ]))
+        ])
         .unwrap();
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[1].content[0]["type"], "thinking");
@@ -225,12 +237,12 @@ mod tests {
 
     #[test]
     fn asks_to_go_on_after_an_assistant_message() {
-        let frames = render(&conversation(vec![
+        let frames = rendered(vec![
             Message::new(Role::User, "Count"),
             Message::new(Role::Assistant, "One"),
-        ]))
+        ])
         .unwrap();
         assert_eq!(frames[2].content[0]["text"], "Continue.");
-        assert!(render(&conversation(vec![Message::new(Role::System, "x")])).is_err());
+        assert!(rendered(vec![Message::new(Role::System, "x")]).is_err());
     }
 }

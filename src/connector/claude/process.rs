@@ -16,6 +16,8 @@ use crate::domain::RelayError;
 
 /// How long the CLI may stay silent.
 const IDLE: Duration = Duration::from_secs(300);
+/// Longer than any run takes.
+const ABANDONED: Duration = Duration::from_secs(24 * 3600);
 const TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const MAX_OUTPUT_TOKENS: &str = "32000";
 /// How much of the end of stderr is kept for error messages.
@@ -44,6 +46,7 @@ impl Home {
     pub fn scratch(&self) -> std::io::Result<TempDir> {
         let runs = self.0.join("run");
         std::fs::create_dir_all(&runs)?;
+        clear_abandoned(&runs);
         TempDir::new_in(runs)
     }
 
@@ -68,6 +71,20 @@ impl Home {
             command.env("CLAUDE_CONFIG_DIR", folder);
         }
         Ok(command)
+    }
+}
+
+/// Delete the folders of a server that was killed, as they hold prompts. Only
+/// their age tells them from those of another server that still runs.
+fn clear_abandoned(runs: &Path) {
+    for folder in std::fs::read_dir(runs).into_iter().flatten().flatten() {
+        let modified = folder.metadata().and_then(|data| data.modified());
+        let age = modified.ok().and_then(|at| at.elapsed().ok());
+        if age.is_some_and(|age| age > ABANDONED) {
+            if let Err(error) = std::fs::remove_dir_all(folder.path()) {
+                tracing::debug!(%error, "could not delete an old folder");
+            }
+        }
     }
 }
 

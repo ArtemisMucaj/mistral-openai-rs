@@ -1,12 +1,13 @@
 //! Reads the model's stream: text and thinking as they come, calls at the end.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::inventory::PREFIX;
+use super::inventory::{Functions, PREFIX};
 use super::THOUGHT_FORMAT;
-use crate::domain::{Event, FinishReason, Thought, ThoughtBody, Tool, ToolCall, Usage};
+use crate::domain::{Event, FinishReason, Thought, ThoughtBody, ToolCall, Usage};
 
 enum Block {
     Thinking {
@@ -21,21 +22,24 @@ enum Block {
 }
 
 pub struct Reply {
-    offered: Vec<String>,
+    functions: Arc<Functions>,
     blocks: BTreeMap<u64, Block>,
     calls: Vec<ToolCall>,
     stop_reason: Option<String>,
+    /// What this answer has used so far.
+    usage: Value,
     /// Whether anything reached the caller.
     started: bool,
 }
 
 impl Reply {
-    pub fn new(tools: &[Tool]) -> Self {
+    pub fn new(functions: Arc<Functions>) -> Self {
         Self {
-            offered: tools.iter().map(|tool| tool.name.clone()).collect(),
+            functions,
             blocks: BTreeMap::new(),
             calls: Vec::new(),
             stop_reason: None,
+            usage: Value::Null,
             started: false,
         }
     }
@@ -43,12 +47,11 @@ impl Reply {
     pub fn absorb(&mut self, event: &Value) -> Option<Event> {
         let index = event["index"].as_u64().unwrap_or(0);
         let out = match event["type"].as_str()? {
-            "message_delta" => {
-                if let Some(reason) = event["delta"]["stop_reason"].as_str() {
-                    self.stop_reason = Some(reason.to_owned());
-                }
+            "message_start" => {
+                self.restart(&event["message"]["usage"]);
                 None
             }
+            "message_delta" => self.stop(event),
             "content_block_start" => self.open(index, &event["content_block"]),
             "content_block_delta" => self.extend(index, &event["delta"]),
             "content_block_stop" => self.close(index),
@@ -59,7 +62,7 @@ impl Reply {
     }
 
     pub fn offers_tools(&self) -> bool {
-        !self.offered.is_empty()
+        !self.functions.is_empty()
     }
 
     pub fn called(&self) -> bool {
@@ -75,12 +78,37 @@ impl Reply {
                     usage,
                 })
             }
-            Some("max_tokens" | "model_context_window_exceeded") => FinishReason::Length,
             Some("refusal") => FinishReason::Refusal,
             _ if !self.started => return None,
             _ => FinishReason::Stop,
         };
         Some(Event::Finished { reason, usage })
+    }
+
+    /// The CLI asks again by itself when an answer breaks off, so what is left
+    /// of the last attempt must go.
+    fn restart(&mut self, usage: &Value) {
+        self.blocks.clear();
+        self.calls.clear();
+        self.stop_reason = None;
+        self.usage = usage.clone();
+    }
+
+    /// An answer that is too long ends here, without its calls. The CLI would
+    /// ask again, use up more of the plan, and then report an error.
+    fn stop(&mut self, event: &Value) -> Option<Event> {
+        let reason = event["delta"]["stop_reason"].as_str()?;
+        self.stop_reason = Some(reason.to_owned());
+        if !matches!(reason, "max_tokens" | "model_context_window_exceeded") {
+            return None;
+        }
+        if let Some(output) = event["usage"].get("output_tokens") {
+            self.usage["output_tokens"] = output.clone();
+        }
+        Some(Event::Finished {
+            reason: FinishReason::Length,
+            usage: usage(&self.usage),
+        })
     }
 
     fn open(&mut self, index: u64, block: &Value) -> Option<Event> {
@@ -154,14 +182,23 @@ impl Reply {
     /// The CLI may add helpers of its own. Those get a name that no function
     /// has, so that the caller answers "not found" and the model moves on.
     fn original_name(&self, name: &str) -> String {
-        let bare = name.strip_prefix(PREFIX).unwrap_or(name);
-        if name.starts_with(PREFIX) && self.offered.iter().any(|offered| offered == bare) {
-            bare.to_owned()
-        } else {
-            let short: String = bare.chars().take(36).collect();
-            format!("{short}_not_offered")
+        if let Some(original) = self.functions.original_name(name) {
+            return original.to_owned();
         }
+        let bare = name.strip_prefix(PREFIX).unwrap_or(name);
+        let short: String = bare.chars().take(36).collect();
+        format!("{short}_not_offered")
     }
+}
+
+pub fn usage(usage: &Value) -> Option<Usage> {
+    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let cached = count("cache_read_input_tokens");
+    usage.is_object().then(|| Usage {
+        input_tokens: count("input_tokens") + count("cache_creation_input_tokens") + cached,
+        output_tokens: count("output_tokens"),
+        cached_tokens: cached,
+    })
 }
 
 fn thought(body: ThoughtBody) -> Event {

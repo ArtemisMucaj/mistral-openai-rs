@@ -32,7 +32,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -d '{"messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Leave `model` out to use your Mistral account's default, or pick one from `/v1/models`.
+Leave `model` out to use your Mistral account's default (Claude Opus if only
+Claude is signed in), or pick one from `/v1/models`.
 See `--help` for the port and other options.
 
 It only answers this machine. To reach it from others, set a key that clients

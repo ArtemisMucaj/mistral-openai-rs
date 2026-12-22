@@ -4,13 +4,18 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
 
 use crate::domain::RelayError;
 
+/// How long the agent may take for anything but a prompt. Starting it takes
+/// longest.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 const SIGNED_OUT: i64 = -32000;
 const INVALID_PARAMS: i64 = -32602;
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -41,6 +46,15 @@ struct Routes {
     closed: bool,
     waiters: HashMap<u64, Waiter>,
     sessions: HashMap<String, mpsc::UnboundedSender<Incoming>>,
+}
+
+impl Routes {
+    /// Dropping the senders wakes every caller and session with "exited".
+    fn close(&mut self) {
+        self.closed = true;
+        self.waiters.clear();
+        self.sessions.clear();
+    }
 }
 
 pub struct Connection {
@@ -79,7 +93,25 @@ impl Connection {
     pub async fn call(&self, method: &str, params: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.request(method, params, Waiter::Caller(sender))?;
-        receiver.await.map_err(|_| RelayError::AgentExited)?
+        match timeout(ANSWER_LIMIT, receiver).await {
+            Ok(reply) => reply.map_err(|_| RelayError::AgentExited)?,
+            Err(_) => {
+                self.give_up();
+                let limit = ANSWER_LIMIT.as_secs();
+                Err(RelayError::Agent(format!(
+                    "the agent did not answer in {limit} seconds"
+                )))
+            }
+        }
+    }
+
+    /// Close the connection, so that the agent is started again, unless that
+    /// would end a session that may still work.
+    fn give_up(&self) {
+        let mut routes = lock(&self.routes);
+        if routes.sessions.is_empty() {
+            routes.close();
+        }
     }
 
     /// Open one session at a time. When several open at once, the agent can
@@ -209,11 +241,7 @@ async fn read_lines(
             }
         }
     }
-    // Dropping the senders wakes every caller and session with "exited".
-    let mut routes = lock(&routes);
-    routes.closed = true;
-    routes.waiters.clear();
-    routes.sessions.clear();
+    lock(&routes).close();
 }
 
 fn dispatch(

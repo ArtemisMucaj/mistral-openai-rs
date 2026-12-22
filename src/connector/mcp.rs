@@ -1,11 +1,24 @@
 //! Answers MCP requests about the caller's functions, over any transport.
 
+use std::collections::HashSet;
+
 use serde_json::{json, Value};
 
 use crate::domain::Tool;
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// `name`, with a number added if it is taken already.
+pub fn unique(name: String, taken: &mut HashSet<String>) -> String {
+    let mut unique = name.clone();
+    let mut suffix = 2;
+    while !taken.insert(unique.clone()) {
+        unique = format!("{name}_{suffix}");
+        suffix += 1;
+    }
+    unique
+}
 
 /// How MCP lists a function, under the name the agent is to use.
 pub fn definition(name: &str, tool: &Tool) -> Value {

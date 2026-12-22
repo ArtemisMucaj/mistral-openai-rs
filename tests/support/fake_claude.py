@@ -7,12 +7,14 @@ The answer is "echo: <last text> [ctx=<messages seen>]".
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(sys.argv[0]))
 SCENARIO = open(os.path.join(HERE, "scenario")).read().split()
 ARGS = sys.argv[1:]
+USAGE = {"input_tokens": 3, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5, "output_tokens": 4}
 
 
 def out(event):
@@ -40,8 +42,7 @@ def block(index, start, deltas=()):
 
 
 def result(**fields):
-    usage = {"input_tokens": 3, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5, "output_tokens": 4}
-    out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "", "usage": usage, **fields})
+    out({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "", "usage": USAGE, **fields})
 
 
 def fail(kind, text):
@@ -61,12 +62,42 @@ def list_tools(path):
         lines = "".join(json.dumps(request) + "\n" for request in requests)
         done = subprocess.run([server["command"], *server["args"]], input=lines, capture_output=True, text=True, timeout=10)
         replies = [json.loads(line) for line in done.stdout.splitlines()]
-        names += [f"mcp__{name}__{tool['name']}" for tool in replies[1]["result"]["tools"]]
+        names += [f"mcp__{name}__" + re.sub("[^a-zA-Z0-9_-]", "_", tool["name"]) for tool in replies[1]["result"]["tools"]]
         servers.append({"name": name, "status": "failed" if "no_server" in SCENARIO else "connected"})
     return names, servers
 
 
+def start_message():
+    stream({"type": "message_start", "message": {"usage": {**USAGE, "output_tokens": 1}}})
+
+
+def stop_message(reason):
+    stream({"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 4}})
+    stream({"type": "message_stop"})
+
+
+def call(index, name):
+    block(index, {"type": "tool_use", "id": f"toolu_{index}", "name": name, "input": {}}, [
+        {"type": "input_json_delta", "partial_json": '{"city": '},
+        {"type": "input_json_delta", "partial_json": f'"{index}"}}'},
+    ])
+
+
+def run_out_of_tokens(tools):
+    """The real CLI asks again by itself, and reports an error in the end."""
+    for _ in range(4):
+        start_message()
+        block(0, {"type": "text", "text": ""}, [{"type": "text_delta", "text": "cut"}])
+        if tools:
+            call(1, tools[0])
+        stop_message("max_tokens")
+    return fail("max_output_tokens", "Claude's response exceeded the output token maximum")
+
+
 def answer(messages, tools):
+    if "max_tokens" in SCENARIO:
+        return run_out_of_tokens(tools)
+    start_message()
     content = messages[-1]["content"]
     results = [part for part in content if part["type"] == "tool_result"]
     index = 0
@@ -78,14 +109,14 @@ def answer(messages, tools):
         ])
         index += 1
     if "tool" in SCENARIO and not results:
-        for name in [tools[0], tools[0], "Bash"]:
-            start = {"type": "tool_use", "id": f"toolu_{index}", "name": name, "input": {}}
-            block(index, start, [
-                {"type": "input_json_delta", "partial_json": '{"city": '},
-                {"type": "input_json_delta", "partial_json": f'"{index}"}}'},
-            ])
+        if "broken_off" in SCENARIO:
+            call(index, tools[0])
+            out({"type": "assistant", "error": "server_error", "message": {"content": []}})
+            start_message()
+        for name in tools if "each" in SCENARIO else [tools[0], tools[0], "Bash"]:
+            call(index, name)
             index += 1
-        stream({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+        stop_message("tool_use")
         result(subtype="error_max_turns", is_error=True, num_turns=2)
         return 1
     if results:
@@ -99,8 +130,7 @@ def answer(messages, tools):
             {"type": "text_delta", "text": text[:6]},
             {"type": "text_delta", "text": text[6:]},
         ])
-    stop = next((name for name in ("max_tokens", "refusal") if name in SCENARIO), "end_turn")
-    stream({"type": "message_delta", "delta": {"stop_reason": stop}})
+    stop_message("refusal" if "refusal" in SCENARIO else "end_turn")
     result(result=text)
     return 0
 
@@ -110,9 +140,12 @@ def main():
         print("2.0.1 (Claude Code)" if "old_version" in SCENARIO else "2.1.316 (Claude Code)")
         return 0
     if ARGS[:2] == ["auth", "status"]:
+        if "no_status" in SCENARIO:
+            print("status: boom", file=sys.stderr)
+            return 1
         source = "ANTHROPIC_API_KEY" if "api_key" in SCENARIO else "none"
         print(json.dumps({"loggedIn": "signed_out" not in SCENARIO, "authMethod": "claude.ai", "apiKeySource": source}))
-        return 0
+        return 1 if "signed_out" in SCENARIO else 0
     if "no_thinking_flag" in SCENARIO and "--thinking-display" in ARGS:
         print("error: unknown option '--thinking-display'", file=sys.stderr)
         return 1

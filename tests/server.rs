@@ -6,6 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mistral_openai_rs::application::Agent;
+use mistral_openai_rs::connector::acp::AcpAgent;
 use serde_json::{json, Value};
 use support::fake_agent::{FakeAgent, Log, OPENING};
 use support::{function, serve, serve_with_key, user, with_results, Server};
@@ -17,6 +19,7 @@ async fn start(tool_timeout: Duration) -> (Server, Arc<Log>) {
     let agent = FakeAgent {
         log: Arc::clone(&log),
         signed_in: true,
+        ignores: None,
     };
     (serve(agent, tool_timeout).await, log)
 }
@@ -238,11 +241,31 @@ async fn restarts_an_agent_that_crashed() {
     assert_eq!(*log.launches.lock().unwrap(), 2);
 }
 
+/// The clock is paused, so it jumps to the time limit at once.
+#[tokio::test(start_paused = true)]
+async fn gives_up_on_an_agent_that_hangs_and_starts_it_again() {
+    for method in ["initialize", "session/new"] {
+        let log = Arc::new(Log::default());
+        let agent = AcpAgent::new(FakeAgent {
+            log: Arc::clone(&log),
+            signed_in: true,
+            ignores: Some(method),
+        });
+        for launches in 1..=2 {
+            let answer = tokio::time::timeout(LONG * 10, agent.models()).await;
+            let error = answer.expect(method).unwrap_err().to_string();
+            assert!(error.contains("did not answer"), "{error}");
+            assert_eq!(*log.launches.lock().unwrap(), launches);
+        }
+    }
+}
+
 #[tokio::test]
 async fn says_when_nobody_is_signed_in() {
     let agent = FakeAgent {
         log: Arc::default(),
         signed_in: false,
+        ignores: None,
     };
     let server = serve(agent, LONG).await;
     let (status, body) = server.chat(json!({ "messages": [user("hi")] })).await;
@@ -265,6 +288,7 @@ async fn answers_other_hosts_that_send_the_key() {
     let agent = FakeAgent {
         log: Arc::default(),
         signed_in: true,
+        ignores: None,
     };
     let server = serve_with_key(agent, LONG, Some("secret")).await;
     let request = || {

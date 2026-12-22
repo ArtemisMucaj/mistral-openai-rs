@@ -14,6 +14,7 @@ async fn start() -> (Server, Arc<Log>) {
     let agent = FakeAgent {
         log: Arc::clone(&log),
         signed_in: true,
+        ignores: None,
     };
     (serve(agent, Duration::from_secs(60)).await, log)
 }

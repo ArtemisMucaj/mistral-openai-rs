@@ -11,12 +11,12 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
 
 use super::frames::{self, Frame};
-use super::inventory::{self, SERVER_NAME};
-use super::process::{Home, Process};
+use super::inventory::{Functions, SERVER_NAME};
+use super::process::{redact, Home, Process};
 use super::turn::{ClaudeTurn, Failure, SIGN_IN};
 use crate::application::{Agent, Turn};
 use crate::connector::command::{unavailable, unwritable};
-use crate::domain::{Conversation, Model, RelayError, Tool};
+use crate::domain::{Conversation, Model, RelayError};
 
 /// Names that follow the latest model of each family.
 const MODELS: &[(&str, &str)] = &[
@@ -57,7 +57,7 @@ struct Request<'a> {
     effort: Option<&'a str>,
     show_thinking: bool,
     system: String,
-    tools: Vec<Tool>,
+    functions: Arc<Functions>,
 }
 
 impl ClaudeAgent {
@@ -83,7 +83,7 @@ impl ClaudeAgent {
             .map_err(|_| RelayError::AgentExited)?;
         let (command, scratch) = self.prepare(request).map_err(unwritable)?;
         let process = Process::spawn(command).map_err(|error| self.unavailable(&error))?;
-        let mut turn = ClaudeTurn::new(process, &request.tools, scratch, permit);
+        let mut turn = ClaudeTurn::new(process, Arc::clone(&request.functions), scratch, permit);
         turn.begin(frames).await?;
         Ok(turn)
     }
@@ -105,8 +105,8 @@ impl ClaudeAgent {
             .args(["--setting-sources", "", "--disable-slash-commands"])
             .args(["--permission-mode", "dontAsk", "--max-turns", "1"])
             .arg("--no-session-persistence");
-        if !request.tools.is_empty() {
-            let list = inventory::describe(&request.tools);
+        if !request.functions.is_empty() {
+            let list = request.functions.describe();
             std::fs::write(file("tools.json"), list.to_string())?;
             let servers = json!({ "mcpServers": { SERVER_NAME: {
                 "type": "stdio",
@@ -141,7 +141,8 @@ impl ClaudeAgent {
                 version.trim()
             )));
         }
-        let status: Value = serde_json::from_str(&status).unwrap_or_default();
+        let status: Value = serde_json::from_str(&status)
+            .map_err(|_| RelayError::Agent("the claude CLI did not say who is signed in".into()))?;
         if status["loggedIn"] == false {
             return Err(RelayError::SignedOut(SIGN_IN.into()));
         }
@@ -159,7 +160,8 @@ impl ClaudeAgent {
         Ok(())
     }
 
-    /// What a short command prints, or nothing if it takes too long.
+    /// What a short command prints. It may well report a failure, such as nobody
+    /// being signed in, but it has to say something.
     async fn ask(&self, arguments: &[&str]) -> Result<String, RelayError> {
         let scratch = self.home.scratch().map_err(unwritable)?;
         let mut command = self
@@ -167,26 +169,34 @@ impl ClaudeAgent {
             .command(&self.command, scratch.path())
             .map_err(unwritable)?;
         command.args(arguments).stdin(std::process::Stdio::null());
-        match timeout(CHECK_LIMIT, command.output()).await {
-            Ok(output) => {
-                let output = output.map_err(|error| self.unavailable(&error))?;
-                Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-            }
-            Err(_) => Ok(String::new()),
+        let output = timeout(CHECK_LIMIT, command.output())
+            .await
+            .map_err(|_| {
+                let limit = CHECK_LIMIT.as_secs();
+                RelayError::Agent(format!("the claude CLI did not answer in {limit} seconds"))
+            })?
+            .map_err(|error| self.unavailable(&error))?;
+        if output.stdout.is_empty() {
+            let complaint = redact(String::from_utf8_lossy(&output.stderr).trim());
+            return Err(RelayError::Agent(format!(
+                "the claude CLI does not work: {complaint}"
+            )));
         }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
 #[async_trait]
 impl Agent for ClaudeAgent {
     async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
-        let mut frames = frames::render(conversation)?;
+        let functions = Arc::new(Functions::new(conversation.offered_tools()?));
+        let mut frames = frames::render(conversation, &functions)?;
         let mut request = Request {
             show_thinking: self.show_thinking.load(Ordering::Relaxed),
             model: cli_model(conversation.model.as_deref()),
             effort: conversation.effort.as_deref().and_then(cli_effort),
             system: conversation.instructions(),
-            tools: conversation.offered_tools()?,
+            functions,
         };
         self.check().await?;
         loop {

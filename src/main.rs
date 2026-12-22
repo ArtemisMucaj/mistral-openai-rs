@@ -128,16 +128,6 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
         .await
         .with_context(|| format!("could not listen on {address}"))?;
 
-    // Fails early when no agent is installed.
-    match relay.models().await {
-        Ok(models) => {
-            let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-            tracing::info!(models = names.join(", "), "ready");
-        }
-        // Requests get the same message until someone signs in.
-        Err(error @ RelayError::SignedOut(_)) => tracing::warn!("{error}"),
-        Err(error) => return Err(error.into()),
-    }
     tracing::info!("listening on http://{}/v1", listener.local_addr()?);
 
     let expiry = Arc::clone(&relay);
@@ -149,10 +139,26 @@ async fn serve(address: SocketAddr, api_key: Option<String>, relay: Arc<Relay>) 
         }
     });
 
+    let checked = Arc::clone(&relay);
+    let served = async { Ok(axum::serve(listener, http::router(relay, api_key)).await?) };
     // Ends open streams too, instead of waiting for them.
     tokio::select! {
-        served = axum::serve(listener, http::router(relay, api_key)) => served?,
-        stopped = stop_requested() => stopped?,
+        served = async { tokio::try_join!(served, check(&checked)) } => served.map(|_| ()),
+        stopped = stop_requested() => Ok(stopped?),
+    }
+}
+
+/// Fails when no agent is installed. Requests are answered meanwhile, as one
+/// slow agent must not hold up the other.
+async fn check(relay: &Relay) -> Result<()> {
+    match relay.models().await {
+        Ok(models) => {
+            let names: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+            tracing::info!(models = names.join(", "), "ready");
+        }
+        // Requests get the same message until someone signs in.
+        Err(error @ RelayError::SignedOut(_)) => tracing::warn!("{error}"),
+        Err(error) => return Err(error.into()),
     }
     Ok(())
 }

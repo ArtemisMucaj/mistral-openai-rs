@@ -22,16 +22,24 @@ impl Agents {
         }
     }
 
-    /// Without a model name, the last agent answers with its default model.
-    fn choose(&self, model: Option<&str>) -> Result<&dyn Agent, RelayError> {
-        let chosen = match model {
-            Some(model) => self.agents.iter().find(|agent| agent.serves(model)),
-            None => self.agents.last(),
-        };
-        chosen.map(Box::as_ref).ok_or_else(|| {
-            RelayError::UnknownModel(format!("no such model: {}", model.unwrap_or("default")))
-        })
+    /// Without a model name, the last agent that can be used answers with its
+    /// default model. If there is none, the last agent's error counts.
+    async fn start_any(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
+        let mut first_error = None;
+        for agent in self.agents.iter().rev() {
+            match agent.start(conversation).await {
+                Err(error @ (RelayError::SignedOut(_) | RelayError::AgentUnavailable { .. })) => {
+                    first_error.get_or_insert(error);
+                }
+                outcome => return outcome,
+            }
+        }
+        Err(first_error.unwrap_or_else(|| unknown("default")))
     }
+}
+
+fn unknown(model: &str) -> RelayError {
+    RelayError::UnknownModel(format!("no such model: {model}"))
 }
 
 fn log(error: &RelayError) {
@@ -45,7 +53,12 @@ fn log(error: &RelayError) {
 #[async_trait]
 impl Agent for Agents {
     async fn start(&self, conversation: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
-        self.choose(conversation.model.as_deref())?
+        let Some(model) = conversation.model.as_deref() else {
+            return self.start_any(conversation).await;
+        };
+        let agent = self.agents.iter().find(|agent| agent.serves(model));
+        agent
+            .ok_or_else(|| unknown(model))?
             .start(conversation)
             .await
     }
@@ -99,6 +112,9 @@ mod tests {
     #[async_trait]
     impl Agent for Named {
         async fn start(&self, _: &Conversation) -> Result<Box<dyn Turn>, RelayError> {
+            if !self.works {
+                return Err(RelayError::SignedOut(self.prefix.into()));
+            }
             Err(RelayError::Agent(self.prefix.into()))
         }
 
@@ -123,11 +139,15 @@ mod tests {
     }
 
     async fn chosen(model: Option<&str>) -> RelayError {
+        chosen_from(agents(true, true), model).await
+    }
+
+    async fn chosen_from(agents: Agents, model: Option<&str>) -> RelayError {
         let conversation = Conversation {
             model: model.map(str::to_owned),
             ..Conversation::default()
         };
-        match agents(true, true).start(&conversation).await {
+        match agents.start(&conversation).await {
             Ok(_) => panic!("the test agents never start"),
             Err(error) => error,
         }
@@ -142,6 +162,18 @@ mod tests {
             chosen(Some("c-1")).await,
             RelayError::UnknownModel(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn without_a_model_any_agent_that_works_will_do() {
+        let signed_out = |name: &str| RelayError::SignedOut(name.into());
+        let agent = RelayError::Agent("a".into());
+        assert_eq!(chosen_from(agents(true, false), None).await, agent);
+        let error = chosen_from(agents(false, false), None).await;
+        assert_eq!(error, signed_out("b"));
+        // A name is a choice, so nobody else steps in.
+        let error = chosen_from(agents(true, false), Some("b-1")).await;
+        assert_eq!(error, signed_out("b"));
     }
 
     #[tokio::test]

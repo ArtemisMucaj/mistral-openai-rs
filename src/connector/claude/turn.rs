@@ -1,15 +1,17 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::OwnedSemaphorePermit;
 
 use super::frames::Frame;
-use super::inventory::{PREFIX, SERVER_NAME};
+use super::inventory::{Functions, PREFIX, SERVER_NAME};
 use super::process::{redact, Process};
-use super::reply::Reply;
+use super::reply::{usage, Reply};
 use crate::application::Turn;
 use crate::connector::clock::now;
-use crate::domain::{Event, RelayError, Tool, Usage};
+use crate::domain::{Event, RelayError};
 
 pub const SIGN_IN: &str =
     "run `mistral-openai-rs login claude`, or set CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`";
@@ -48,13 +50,13 @@ pub struct ClaudeTurn {
 impl ClaudeTurn {
     pub fn new(
         process: Process,
-        tools: &[Tool],
+        functions: Arc<Functions>,
         scratch: TempDir,
         permit: OwnedSemaphorePermit,
     ) -> Self {
         Self {
             process,
-            reply: Reply::new(tools),
+            reply: Reply::new(functions),
             error_kind: None,
             resets_at: None,
             first: None,
@@ -116,6 +118,10 @@ impl ClaudeTurn {
             let event = self.event().await?;
             match event["type"].as_str() {
                 Some("stream_event") => {
+                    if event["event"]["type"] == "message_start" {
+                        // A new attempt, so the last error did not end the run.
+                        self.error_kind = None;
+                    }
                     if let Some(event) = self.reply.absorb(&event["event"]) {
                         return Ok(event);
                     }
@@ -214,14 +220,4 @@ impl Turn for ClaudeTurn {
         }
         self.advance().await.map_err(|failure| failure.error)
     }
-}
-
-fn usage(usage: &Value) -> Option<Usage> {
-    let count = |key: &str| usage[key].as_u64().unwrap_or(0);
-    let cached = count("cache_read_input_tokens");
-    usage.is_object().then(|| Usage {
-        input_tokens: count("input_tokens") + count("cache_creation_input_tokens") + cached,
-        output_tokens: count("output_tokens"),
-        cached_tokens: cached,
-    })
 }

@@ -44,7 +44,7 @@ impl Toolbox {
         let mut taken = HashSet::new();
         let tools = tools
             .into_iter()
-            .map(|tool| (unique_alias(&tool.name, &mut taken), tool))
+            .map(|tool| (mcp::unique(alias(&tool.name), &mut taken), tool))
             .collect();
         Self {
             tools,
@@ -112,19 +112,13 @@ impl Toolbox {
     }
 }
 
-fn unique_alias(name: &str, taken: &mut HashSet<String>) -> String {
-    let mut base: String = name
+fn alias(name: &str) -> String {
+    let mut alias: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    if !base.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        base.insert_str(0, "f_");
-    }
-    let mut alias = base.clone();
-    let mut suffix = 2;
-    while !taken.insert(alias.clone()) {
-        alias = format!("{base}_{suffix}");
-        suffix += 1;
+    if !alias.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        alias.insert_str(0, "f_");
     }
     alias
 }
