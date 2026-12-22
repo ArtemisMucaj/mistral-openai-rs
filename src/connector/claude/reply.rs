@@ -58,6 +58,10 @@ impl Reply {
         out
     }
 
+    pub fn offers_tools(&self) -> bool {
+        !self.offered.is_empty()
+    }
+
     pub fn called(&self) -> bool {
         self.stop_reason.as_deref() == Some("tool_use")
     }
@@ -69,7 +73,6 @@ impl Reply {
                 return Some(Event::ToolCalls {
                     calls: std::mem::take(&mut self.calls),
                     usage,
-                    paused: false,
                 })
             }
             Some("max_tokens" | "model_context_window_exceeded") => FinishReason::Length,

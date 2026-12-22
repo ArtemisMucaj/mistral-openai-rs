@@ -25,9 +25,6 @@ pub enum Event {
         calls: Vec<ToolCall>,
         /// Known when the turn ended here.
         usage: Option<Usage>,
-        /// Whether the turn waits for the results of every call. If not, it is
-        /// over, and a new one goes on from the history.
-        paused: bool,
     },
     Finished {
         reason: FinishReason,

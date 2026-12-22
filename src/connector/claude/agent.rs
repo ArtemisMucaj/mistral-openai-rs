@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio::process::Command;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
 
@@ -13,7 +15,7 @@ use super::inventory::{self, SERVER_NAME};
 use super::process::{Home, Process};
 use super::turn::{ClaudeTurn, Failure, SIGN_IN};
 use crate::application::{Agent, Turn};
-use crate::connector::command::unavailable;
+use crate::connector::command::{unavailable, unwritable};
 use crate::domain::{Conversation, Model, RelayError, Tool};
 
 /// Names that follow the latest model of each family.
@@ -79,15 +81,15 @@ impl ClaudeAgent {
             .acquire_owned()
             .await
             .map_err(|_| RelayError::AgentExited)?;
-        let mut turn = self
-            .spawn(request)
-            .map(|(process, scratch)| ClaudeTurn::new(process, &request.tools, scratch, permit))
-            .map_err(|error| self.unavailable(&error))?;
+        let (command, scratch) = self.prepare(request).map_err(unwritable)?;
+        let process = Process::spawn(command).map_err(|error| self.unavailable(&error))?;
+        let mut turn = ClaudeTurn::new(process, &request.tools, scratch, permit);
         turn.begin(frames).await?;
         Ok(turn)
     }
 
-    fn spawn(&self, request: &Request<'_>) -> std::io::Result<(Process, tempfile::TempDir)> {
+    /// The command for a request, and the folder with the files it reads.
+    fn prepare(&self, request: &Request<'_>) -> std::io::Result<(Command, TempDir)> {
         let scratch = self.home.scratch()?;
         let file = |name: &str| scratch.path().join(name);
         std::fs::write(file("system.md"), &request.system)?;
@@ -120,7 +122,7 @@ impl ClaudeAgent {
         if request.show_thinking {
             command.args([THINKING_FLAG, "summarized"]);
         }
-        Ok((Process::spawn(command)?, scratch))
+        Ok((command, scratch))
     }
 
     /// Look for problems that every request would run into.
@@ -129,14 +131,16 @@ impl ClaudeAgent {
         if checked.is_some_and(|at| at.elapsed() < CHECK_HOLDS) {
             return Ok(());
         }
-        let version = self.ask(&["--version"]).await?;
+        let (version, status) = tokio::try_join!(
+            self.ask(&["--version"]),
+            self.ask(&["auth", "status", "--json"])
+        )?;
         if version_number(&version).is_some_and(|version| version < OLDEST_VERSION) {
             return Err(RelayError::Agent(format!(
                 "claude CLI {} is too old: run `claude update`",
                 version.trim()
             )));
         }
-        let status = self.ask(&["auth", "status", "--json"]).await?;
         let status: Value = serde_json::from_str(&status).unwrap_or_default();
         if status["loggedIn"] == false {
             return Err(RelayError::SignedOut(SIGN_IN.into()));
@@ -157,16 +161,15 @@ impl ClaudeAgent {
 
     /// What a short command prints, or nothing if it takes too long.
     async fn ask(&self, arguments: &[&str]) -> Result<String, RelayError> {
-        let failed = |error: std::io::Error| self.unavailable(&error);
-        let scratch = self.home.scratch().map_err(failed)?;
+        let scratch = self.home.scratch().map_err(unwritable)?;
         let mut command = self
             .home
             .command(&self.command, scratch.path())
-            .map_err(failed)?;
+            .map_err(unwritable)?;
         command.args(arguments).stdin(std::process::Stdio::null());
         match timeout(CHECK_LIMIT, command.output()).await {
             Ok(output) => {
-                let output = output.map_err(failed)?;
+                let output = output.map_err(|error| self.unavailable(&error))?;
                 Ok(String::from_utf8_lossy(&output.stdout).into_owned())
             }
             Err(_) => Ok(String::new()),

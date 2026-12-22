@@ -113,7 +113,8 @@ fn messages(items: &[Value]) -> Result<Vec<Message>, RelayError> {
                 }
                 messages.push(message);
             }
-            // The agent keeps its own reasoning.
+            // Unsigned, so no model could check it. The signed form is kept
+            // for `previous_response_id`.
             Some("reasoning") => {}
             Some("item_reference") => {
                 return Err(invalid(

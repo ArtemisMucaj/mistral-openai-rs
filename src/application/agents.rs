@@ -54,31 +54,30 @@ impl Agent for Agents {
     async fn models(&self) -> Result<Vec<Model>, RelayError> {
         let answers = join_all(self.agents.iter().map(|agent| agent.models())).await;
         let mut models = Vec::new();
-        let mut failures = Vec::new();
-        let mut known = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        for (answer, known) in answers.into_iter().zip(known.iter_mut()) {
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        for (answer, last) in answers.into_iter().zip(failures.iter_mut()) {
             match answer {
                 Ok(offered) => {
                     models.extend(offered);
-                    *known = None;
+                    *last = None;
                 }
                 Err(error) => {
-                    if known.as_ref() != Some(&error) {
+                    if last.as_ref() != Some(&error) {
                         log(&error);
                     }
-                    *known = Some(error.clone());
-                    failures.push(error);
+                    *last = Some(error);
                 }
             }
         }
-        if failures.len() < self.agents.len() {
+        if failures.iter().any(Option::is_none) {
             return Ok(models);
         }
         // Being signed out is the failure that can end without a restart.
         let first = failures
-            .into_iter()
+            .iter()
+            .flatten()
             .min_by_key(|error| !matches!(error, RelayError::SignedOut(_)));
-        first.map_or(Ok(models), Err)
+        first.cloned().map_or(Ok(models), Err)
     }
 
     fn serves(&self, model: &str) -> bool {

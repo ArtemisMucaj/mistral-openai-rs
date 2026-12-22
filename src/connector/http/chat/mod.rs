@@ -24,6 +24,8 @@ pub async fn handle(
     let include_usage = request.wants_usage();
     let conversation = request.into_conversation()?;
     let turn = relay.open(&conversation).await?;
+    // It may hold large images, and the answer can take minutes.
+    drop(conversation);
     if stream {
         Ok(answer::stream(turn, header, include_usage)
             .await?

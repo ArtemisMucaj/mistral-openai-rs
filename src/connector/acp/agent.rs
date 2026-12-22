@@ -14,7 +14,7 @@ use super::toolbox::{Toolbox, ToolboxServer, SERVER_NAME};
 use super::transcript;
 use super::turn::AcpTurn;
 use crate::application::{Agent, Turn};
-use crate::connector::command::{isolated, unavailable};
+use crate::connector::command::{isolated, unavailable, unwritable};
 use crate::domain::{Conversation, Model, RelayError};
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -45,8 +45,8 @@ pub struct ProcessLauncher {
 
 impl Launcher for ProcessLauncher {
     fn launch(&self) -> Result<Streams, RelayError> {
+        self.profile.install().map_err(unwritable)?;
         let failed = |error| unavailable(&self.command, &error);
-        self.profile.install().map_err(failed)?;
         let mut process = isolated(&self.command, KEYRING_VARIABLES)
             .env("VIBE_HOME", &self.profile.home)
             .current_dir(self.profile.workspace())

@@ -21,9 +21,16 @@ pub trait Agent: Send + Sync {
 #[async_trait]
 pub trait Turn: Send {
     /// Wait for the next event. Nothing follows `Event::Finished`. After
-    /// `Event::ToolCalls`, a paused turn needs `submit` and any other is over.
+    /// `Event::ToolCalls`, a turn that awaits results needs `submit`, and any
+    /// other is over.
     async fn next(&mut self) -> Result<Event, RelayError>;
 
+    /// Whether the turn is paused until it gets the results of its calls. If
+    /// not, a new turn goes on from the history.
+    fn awaits_results(&self) -> bool {
+        false
+    }
+
     /// Give a paused turn the results of the calls last reported.
-    fn submit(&mut self, results: ToolResults);
+    fn submit(&mut self, _results: ToolResults) {}
 }

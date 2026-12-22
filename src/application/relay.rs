@@ -122,8 +122,8 @@ impl OpenTurn {
         };
         let event = turn.next().await;
         match &event {
-            Ok(Event::ToolCalls { calls, paused, .. }) => {
-                if let Some(turn) = self.turn.take().filter(|_| *paused) {
+            Ok(Event::ToolCalls { calls, .. }) => {
+                if let Some(turn) = self.turn.take().filter(|turn| turn.awaits_results()) {
                     self.relay.suspend(turn, calls);
                 }
             }

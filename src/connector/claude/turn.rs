@@ -7,7 +7,7 @@ use super::frames::Frame;
 use super::inventory::{PREFIX, SERVER_NAME};
 use super::process::{redact, Process};
 use super::reply::Reply;
-use crate::application::{ToolResults, Turn};
+use crate::application::Turn;
 use crate::connector::clock::now;
 use crate::domain::{Event, RelayError, Tool, Usage};
 
@@ -35,7 +35,6 @@ impl From<RelayError> for Failure {
 pub struct ClaudeTurn {
     process: Process,
     reply: Reply,
-    has_tools: bool,
     /// The kind of error the CLI last reported.
     error_kind: Option<String>,
     resets_at: Option<u64>,
@@ -56,7 +55,6 @@ impl ClaudeTurn {
         Self {
             process,
             reply: Reply::new(tools),
-            has_tools: !tools.is_empty(),
             error_kind: None,
             resets_at: None,
             first: None,
@@ -169,7 +167,7 @@ impl ClaudeTurn {
             .into_iter()
             .flatten()
             .any(|server| server["name"] == SERVER_NAME && server["status"] == "connected");
-        if self.has_tools && !connected {
+        if self.reply.offers_tools() && !connected {
             return Err(RelayError::Agent(
                 "the claude CLI could not load the caller's functions".into(),
             ));
@@ -216,9 +214,6 @@ impl Turn for ClaudeTurn {
         }
         self.advance().await.map_err(|failure| failure.error)
     }
-
-    /// Never needed: this turn is over once it reports calls.
-    fn submit(&mut self, _results: ToolResults) {}
 }
 
 fn usage(usage: &Value) -> Option<Usage> {

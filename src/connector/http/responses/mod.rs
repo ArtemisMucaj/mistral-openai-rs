@@ -41,6 +41,8 @@ pub async fn handle(
     let (conversation, input) = request.into_conversation(&past)?;
     past.push(Arc::new(input));
     let turn = relay.open(&conversation).await?;
+    // It may hold large images, and the answer can take minutes.
+    drop(conversation);
     let exchange = Exchange {
         turn,
         answer,

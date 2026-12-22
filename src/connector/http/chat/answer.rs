@@ -47,6 +47,12 @@ impl Header {
         )
     }
 
+    fn last_chunks(&self, finish_reason: &str, usage: Option<Usage>) -> Vec<Value> {
+        let finish = self.chunk(json!({}), Some(finish_reason));
+        let usage = usage.map(|usage| self.usage(usage));
+        std::iter::once(finish).chain(usage).collect()
+    }
+
     fn usage(&self, usage: Usage) -> Value {
         let mut body = self.wrap("chat.completion.chunk", json!([]));
         body["usage"] = usage_json(usage);
@@ -135,15 +141,13 @@ pub async fn stream(
                         })
                         .collect();
                     yield frame(header.chunk(json!({ "tool_calls": deltas }), None));
-                    yield frame(header.chunk(json!({}), Some("tool_calls")));
-                    if let Some(usage) = usage.filter(|_| include_usage) {
-                        yield frame(header.usage(usage));
+                    for chunk in header.last_chunks("tool_calls", usage.filter(|_| include_usage)) {
+                        yield frame(chunk);
                     }
                 }
                 Ok(Event::Finished { reason, usage }) => {
-                    yield frame(header.chunk(json!({}), Some(finish_name(reason))));
-                    if let Some(usage) = usage.filter(|_| include_usage) {
-                        yield frame(header.usage(usage));
+                    for chunk in header.last_chunks(finish_name(reason), usage.filter(|_| include_usage)) {
+                        yield frame(chunk);
                     }
                 }
                 Err(error) => {

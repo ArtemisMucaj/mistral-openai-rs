@@ -196,11 +196,14 @@ impl Turn for AcpTurn {
                     return Ok(Event::ToolCalls {
                         calls: self.report_calls(),
                         usage: None,
-                        paused: true,
                     })
                 }
             }
         }
+    }
+
+    fn awaits_results(&self) -> bool {
+        !self.held.is_empty()
     }
 
     fn submit(&mut self, mut results: ToolResults) {

@@ -52,6 +52,11 @@ pub fn sign_in(command: &mut std::process::Command) -> Result<(), RelayError> {
     Ok(())
 }
 
+/// For the files an agent needs, which are written before it starts.
+pub fn unwritable(error: io::Error) -> RelayError {
+    RelayError::Agent(format!("could not write the agent's files: {error}"))
+}
+
 pub fn unavailable(program: &str, error: &io::Error) -> RelayError {
     RelayError::AgentUnavailable {
         command: program.to_owned(),
