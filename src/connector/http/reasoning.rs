@@ -1,5 +1,6 @@
-//! `reasoning_details`: the field, first used by OpenRouter, in which clients
-//! keep signed thinking and send it back.
+//! How clients keep signed thinking and send it back: as `reasoning_details`, a
+//! field first used by OpenRouter, or as the `encrypted_content` of the
+//! Responses API.
 
 use serde_json::{json, Value};
 
@@ -25,6 +26,16 @@ pub fn detail(thought: &Thought) -> Value {
 /// Details that no model could check are left out.
 pub fn thoughts(details: &[Value]) -> Vec<Thought> {
     details.iter().filter_map(thought).collect()
+}
+
+/// A thought as `encrypted_content`, which clients pass on without reading it.
+pub fn seal(thought: &Thought) -> String {
+    detail(thought).to_string()
+}
+
+/// `None` for content that did not come from `seal`, such as another server's.
+pub fn unseal(content: &str) -> Option<Thought> {
+    thought(&serde_json::from_str(content).ok()?)
 }
 
 fn thought(detail: &Value) -> Option<Thought> {
@@ -60,6 +71,10 @@ mod tests {
             format: "f".into(),
             body,
         });
+        for thought in &sent {
+            assert_eq!(unseal(&seal(thought)).as_ref(), Some(thought));
+        }
+        assert_eq!(unseal("gAAAAAB"), None);
         let mut details: Vec<Value> = sent.iter().map(detail).collect();
         details.push(json!({ "type": "reasoning.text", "text": "unsigned", "format": "f" }));
         assert_eq!(thoughts(&details), sent);

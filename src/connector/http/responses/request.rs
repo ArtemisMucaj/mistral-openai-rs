@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::super::reasoning;
 use super::super::wire::{image, invalid, parameters};
 use crate::domain::{
     AnswerFormat, Conversation, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
@@ -27,12 +28,21 @@ pub struct ResponsesRequest {
     pub text: Option<Value>,
     pub reasoning: Option<Value>,
     pub metadata: Option<Value>,
+    include: Option<Vec<String>>,
     background: Option<bool>,
     conversation: Option<Value>,
     prompt: Option<Value>,
 }
 
 impl ResponsesRequest {
+    /// Whether the client keeps the thinking itself, to send it back.
+    pub fn wants_sealed_thinking(&self) -> bool {
+        let include = self.include.as_deref().unwrap_or_default();
+        include
+            .iter()
+            .any(|name| name == "reasoning.encrypted_content")
+    }
+
     /// The conversation, and the part of it this request added.
     pub fn into_conversation(
         self,
@@ -87,7 +97,16 @@ fn messages(items: &[Value]) -> Result<Vec<Message>, RelayError> {
     let mut messages: Vec<Message> = Vec::new();
     for item in items {
         match item["type"].as_str() {
-            None | Some("message") => messages.push(message(item)?),
+            None | Some("message") => {
+                let mut message = message(item)?;
+                // The thinking before an answer is part of its message.
+                if message.role == Role::Assistant {
+                    if let Some(thinking) = messages.pop_if(|last| only_thinks(last)) {
+                        message.thoughts = thinking.thoughts;
+                    }
+                }
+                messages.push(message);
+            }
             Some("function_call") => {
                 let call = ToolCall {
                     id: field(item, "call_id")?,
@@ -95,14 +114,7 @@ fn messages(items: &[Value]) -> Result<Vec<Message>, RelayError> {
                     arguments: field(item, "arguments")?,
                 };
                 // One answer is several items here, but a single message.
-                match messages.last_mut() {
-                    Some(last) if last.role == Role::Assistant => last.tool_calls.push(call),
-                    _ => {
-                        let mut message = Message::new(Role::Assistant, "");
-                        message.tool_calls.push(call);
-                        messages.push(message);
-                    }
-                }
+                current_answer(&mut messages).tool_calls.push(call);
             }
             Some("function_call_output") => {
                 let mut message = Message::new(Role::Tool, "");
@@ -113,9 +125,13 @@ fn messages(items: &[Value]) -> Result<Vec<Message>, RelayError> {
                 }
                 messages.push(message);
             }
-            // Unsigned, so no model could check it. The signed form is kept
-            // for `previous_response_id`.
-            Some("reasoning") => {}
+            // Without its signature no model could check it, so it is left out.
+            Some("reasoning") => {
+                let content = item["encrypted_content"].as_str();
+                if let Some(thought) = content.and_then(reasoning::unseal) {
+                    current_answer(&mut messages).thoughts.push(thought);
+                }
+            }
             Some("item_reference") => {
                 return Err(invalid(
                     "item_reference is not supported, send the item or use previous_response_id",
@@ -124,7 +140,22 @@ fn messages(items: &[Value]) -> Result<Vec<Message>, RelayError> {
             Some(other) => return Err(invalid(format!("unsupported input item '{other}'"))),
         }
     }
+    // Thinking that led to no answer.
+    messages.retain(|message| !only_thinks(message));
     Ok(messages)
+}
+
+/// The assistant message at the end, added if there is none.
+fn current_answer(messages: &mut Vec<Message>) -> &mut Message {
+    if messages.last().map(|last| last.role) != Some(Role::Assistant) {
+        messages.push(Message::new(Role::Assistant, ""));
+    }
+    let last = messages.len() - 1;
+    &mut messages[last]
+}
+
+fn only_thinks(message: &Message) -> bool {
+    !message.thoughts.is_empty() && message.text.is_empty() && message.tool_calls.is_empty()
 }
 
 fn field(item: &Value, name: &str) -> Result<String, RelayError> {
@@ -215,6 +246,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::domain::{Thought, ThoughtBody};
 
     fn parse(body: Value) -> Result<Conversation, RelayError> {
         let request: ResponsesRequest = serde_json::from_value(body).unwrap();
@@ -258,6 +290,43 @@ mod tests {
         assert_eq!(conversation.tools[0].parameters["type"], "object");
         assert_eq!(conversation.tool_choice, ToolChoice::Named("get".into()));
         assert_eq!(conversation.format, AnswerFormat::Schema(json!({ "a": 1 })));
+    }
+
+    #[test]
+    fn thinking_joins_the_answer_after_it() {
+        let thought = |text: &str| Thought {
+            format: "f".into(),
+            body: ThoughtBody::Signed {
+                text: text.into(),
+                signature: "s".into(),
+            },
+        };
+        let item = |text: &str| {
+            json!({
+                "type": "reasoning", "summary": [],
+                "encrypted_content": reasoning::seal(&thought(text)),
+            })
+        };
+        let conversation = parse(json!({ "input": [
+            { "role": "user", "content": "a" },
+            item("1"),
+            item("2"),
+            { "role": "assistant", "content": "b" },
+            { "type": "function_call", "call_id": "c", "name": "get", "arguments": "{}" },
+            { "type": "function_call_output", "call_id": "c", "output": "d" },
+            { "type": "reasoning", "summary": [], "encrypted_content": "from elsewhere" },
+            { "role": "assistant", "content": "e" },
+            { "role": "user", "content": "f" },
+            item("cut short"),
+            { "role": "user", "content": "g" },
+        ]}))
+        .unwrap();
+        let messages = &conversation.messages;
+        let texts: Vec<_> = messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["a", "b", "d", "e", "f", "g"]);
+        assert_eq!(messages[1].thoughts, [thought("1"), thought("2")]);
+        assert_eq!(messages[1].tool_calls.len(), 1);
+        assert!(messages[3].thoughts.is_empty());
     }
 
     #[test]

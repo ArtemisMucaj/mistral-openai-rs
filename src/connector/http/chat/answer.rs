@@ -12,7 +12,7 @@ use crate::application::OpenTurn;
 use crate::connector::clock::now;
 use crate::domain::{Event, FinishReason, ToolCall, Usage};
 
-use super::reasoning;
+use super::super::reasoning;
 
 /// The fields every chunk of one answer repeats.
 pub struct Header {

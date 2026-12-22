@@ -1,7 +1,6 @@
 //! `POST /v1/chat/completions`.
 
 mod answer;
-mod reasoning;
 mod request;
 
 use axum::extract::rejection::JsonRejection;

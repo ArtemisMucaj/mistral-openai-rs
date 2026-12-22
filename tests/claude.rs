@@ -269,6 +269,37 @@ async fn explains_failures() {
 }
 
 #[tokio::test]
+async fn responses_hand_out_thinking_that_is_not_stored() {
+    let claude = fake_claude::serve("tool thinking").await;
+    let body = |input: &Vec<Value>| {
+        json!({
+            "model": MODEL, "input": input, "store": false,
+            "include": ["reasoning.encrypted_content"],
+            "tools": [{ "type": "function", "name": "weather" }],
+        })
+    };
+    let mut input = vec![user("weather?")];
+    let (_, first) = claude.server.respond(body(&input)).await;
+    let output = first["output"].as_array().unwrap();
+    assert_eq!(output[0]["type"], "reasoning", "{first}");
+    assert_eq!(output[0]["summary"][0]["text"], "Let me think.");
+    assert!(output[0]["encrypted_content"].is_string(), "{first}");
+
+    input.extend(output.iter().cloned());
+    input.extend(calls(&first).iter().map(|call| {
+        json!({ "type": "function_call_output", "call_id": call["call_id"], "output": "sun" })
+    }));
+    let (_, second) = claude.server.respond(body(&input)).await;
+    assert_eq!(second["status"], "completed", "{second}");
+    let sent = &claude.log()[1]["messages"][1]["content"];
+    assert_eq!(
+        sent[0],
+        json!({ "type": "thinking", "thinking": "Let me think.", "signature": "signed" })
+    );
+    assert_eq!(sent[1]["type"], "tool_use");
+}
+
+#[tokio::test]
 async fn an_empty_answer_is_an_answer() {
     let claude = fake_claude::serve("silent").await;
     let (status, answer) = claude.server.chat(ask(vec![user("hi")])).await;

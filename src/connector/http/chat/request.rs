@@ -6,8 +6,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::super::reasoning;
 use super::super::wire::{image, invalid, parameters};
-use super::reasoning;
 use crate::domain::{
     AnswerFormat, Conversation, Message, RelayError, Role, Tool, ToolCall, ToolChoice,
 };

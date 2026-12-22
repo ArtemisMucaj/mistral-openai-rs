@@ -2,6 +2,7 @@
 
 mod chat;
 mod error;
+mod reasoning;
 mod responses;
 mod wire;
 
