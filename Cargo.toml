@@ -1,6 +1,6 @@
 [package]
 name = "mistral-openai-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Local OpenAI-compatible server backed by Mistral Vibe and Claude Code"
